@@ -1,0 +1,274 @@
+<UserControl x:Class="BlueBox.Desktop.TranslationSettingsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             IsVisibleChanged="PageVisibilityChanged">
+    <UserControl.Resources>
+        <Style x:Key="FieldLabel" TargetType="TextBlock">
+            <Setter Property="Margin" Value="0,0,0,5"/>
+        </Style>
+        <Style x:Key="CardHeading" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="18"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,12"/>
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+            <TextBlock Text="翻译设置" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,18"/>
+            <Border x:Name="LocalOfflineEngineCard" Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,6">
+                        <Button x:Name="LocalStopEngineButton" DockPanel.Dock="Right" Content="停止本地引擎"
+                                Click="StopLocalEngine" IsEnabled="False" Padding="10,4"/>
+                        <Button x:Name="LocalCheckEngineButton" DockPanel.Dock="Right" Content="检测引擎与显卡"
+                                Click="CheckLocalEngine" IsEnabled="False" Padding="10,4" Margin="0,0,8,0"/>
+                        <TextBlock Text="本地离线引擎管理" Style="{StaticResource CardHeading}" Margin="0" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <TextBlock Text="内置便携 llama-server（优先 Vulkan GPU 加速，不可用时自动回退 CPU），下载轻量 GGUF 或导入本地模型后可离线免费无限量翻译。"
+                               Style="{DynamicResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                    <TextBlock x:Name="LocalEnginePresenceLabel" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                    <TextBlock x:Name="LocalEngineStatusLabel" Style="{DynamicResource MutedText}" TextWrapping="Wrap"
+                               Margin="0,0,0,10" AutomationProperties.LiveSetting="Polite"/>
+                    <WrapPanel Margin="0,0,0,10">
+                        <TextBlock Text="下载源：" Style="{DynamicResource MutedText}" VerticalAlignment="Center" Margin="0,0,6,4"/>
+                        <ComboBox x:Name="LocalMirrorSourceBox" MinWidth="210" SelectedValuePath="Tag" Margin="0,0,8,4"
+                                  AutomationProperties.Name="本地模型下载源">
+                            <ComboBoxItem Content="优先魔搭社区 / 国内镜像（推荐）" Tag="domestic" IsSelected="True"/>
+                            <ComboBoxItem Content="优先官方源（HuggingFace）" Tag="official"/>
+                        </ComboBox>
+                        <Button x:Name="LocalImportGgufButton" Content="导入本地 GGUF…" Click="ImportLocalGguf" Margin="0,0,8,4"/>
+                        <Button x:Name="LocalOpenModelsFolderButton" Content="打开模型目录" Click="OpenLocalModelsFolder" Margin="0,0,0,4"/>
+                    </WrapPanel>
+                    <Border x:Name="LocalDownloadPanel" Visibility="Collapsed" Background="#F4F8FE" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <Button x:Name="LocalPauseDownloadButton" DockPanel.Dock="Right" Content="暂停下载"
+                                        Click="PauseLocalDownload" Padding="10,4"/>
+                                <TextBlock x:Name="LocalDownloadStatusLabel" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           Margin="0,0,10,0" AutomationProperties.LiveSetting="Polite"/>
+                            </DockPanel>
+                            <ProgressBar x:Name="LocalDownloadProgressBar" Height="6" Minimum="0" Maximum="1000"/>
+                        </StackPanel>
+                    </Border>
+                    <ItemsControl x:Name="LocalModelList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="#F8FAFE" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                                        CornerRadius="8" Padding="12,10" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,12,0">
+                                            <WrapPanel Margin="0,0,0,4">
+                                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <Border Background="{Binding BadgeBackground}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding StatusBadge}" FontSize="11" Foreground="{Binding BadgeForeground}"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <TextBlock Text="{Binding Description}" Style="{DynamicResource MutedText}" FontSize="12" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding SizeSummary}" Style="{DynamicResource MutedText}" FontSize="11" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Content="{Binding PrimaryActionLabel}" Style="{DynamicResource Primary}"
+                                                    Tag="{Binding Id}" Click="LocalModelPrimaryAction"
+                                                    IsEnabled="{Binding CanPrimaryAction}" Padding="10,5" Margin="0,0,6,0"/>
+                                            <Button Content="{Binding RemoveActionLabel}" Tag="{Binding Id}" Click="LocalModelRemoveAction"
+                                                    Visibility="{Binding RemoveVisibility}" IsEnabled="{Binding CanRemoveAction}" Padding="8,5"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="接口与模型" Style="{StaticResource CardHeading}"/>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*"/>
+                            <ColumnDefinition Width="3*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,14,0">
+                            <TextBlock x:Name="PresetLabel" Text="接口预设" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="TranslationPresetBox" DisplayMemberPath="Name" SelectedValuePath="Id"
+                                      AutomationProperties.LabeledBy="{Binding ElementName=PresetLabel}" SelectionChanged="PresetChanged"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock x:Name="BaseUrlLabel" Text="接口地址" Style="{StaticResource FieldLabel}"/>
+                            <TextBox x:Name="TranslationBaseUrlBox" AutomationProperties.LabeledBy="{Binding ElementName=BaseUrlLabel}"
+                                     TextChanged="EndpointTextChanged"/>
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock x:Name="TranslationProviderHint" Style="{DynamicResource MutedText}" TextWrapping="Wrap"
+                               Margin="0,0,0,10" Visibility="Collapsed"/>
+                    <Grid x:Name="TranslationAppIdRow" Margin="0,0,0,12" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="3*"/>
+                            <ColumnDefinition Width="2*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,14,0">
+                            <TextBlock x:Name="AppIdLabel" Text="AppID / SecretId" Style="{StaticResource FieldLabel}"/>
+                            <TextBox x:Name="TranslationAppIdBox" AutomationProperties.LabeledBy="{Binding ElementName=AppIdLabel}"
+                                     TextChanged="EndpointTextChanged"/>
+                        </StackPanel>
+                        <StackPanel x:Name="TranslationRegionPanel" Grid.Column="1" Visibility="Collapsed">
+                            <TextBlock x:Name="RegionLabel" Text="地域 (Region)" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="TranslationRegionBox" DisplayMemberPath="Name" SelectedValuePath="Id"
+                                      AutomationProperties.LabeledBy="{Binding ElementName=RegionLabel}" SelectionChanged="RegionChanged"/>
+                        </StackPanel>
+                    </Grid>
+                    <StackPanel x:Name="TranslationApiKeySection">
+                        <TextBlock x:Name="ApiKeyLabel" Text="API Key" Style="{StaticResource FieldLabel}"/>
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid>
+                                <PasswordBox x:Name="TranslationApiKeyBox" AutomationProperties.LabeledBy="{Binding ElementName=ApiKeyLabel}"
+                                             Padding="10,7" VerticalContentAlignment="Center" BorderBrush="{DynamicResource Line}"
+                                             PasswordChanged="ApiKeyChanged"/>
+                                <TextBlock x:Name="TranslationSavedKeyHint" Text="密钥已保存，留空保留，仅供绑定的接口使用"
+                                           Style="{DynamicResource MutedText}" IsHitTestVisible="False"
+                                           Margin="11,0,9,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            </Grid>
+                            <Button x:Name="TranslationClearApiKeyButton" Grid.Column="1" Content="清除密钥" Click="ClearApiKey"
+                                    IsEnabled="False" Margin="8,0,0,0"/>
+                        </Grid>
+                    </StackPanel>
+                    <Grid x:Name="TranslationModelRow">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*"/>
+                            <ColumnDefinition Width="3*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,14,0">
+                            <TextBlock x:Name="ModelLabel" Text="模型名" Style="{StaticResource FieldLabel}"/>
+                            <TextBox x:Name="TranslationModelBox" AutomationProperties.LabeledBy="{Binding ElementName=ModelLabel}"
+                                     TextChanged="EndpointTextChanged"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock x:Name="FetchedModelsLabel" Text="已拉取的模型" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="TranslationModelList" AutomationProperties.LabeledBy="{Binding ElementName=FetchedModelsLabel}"
+                                      IsEnabled="False" SelectionChanged="FetchedModelChanged"/>
+                        </StackPanel>
+                    </Grid>
+                    <WrapPanel Margin="0,11,0,0">
+                        <Button x:Name="TranslationFetchModelsButton" Content="拉取模型" Click="FetchModels" Margin="0,0,8,4"/>
+                        <Button x:Name="TranslationTestButton" Content="测试连接" Click="TestConnection" Margin="0,0,0,4"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="TranslationStatusLabel" Style="{DynamicResource MutedText}"
+                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="翻译参数与模板" Style="{StaticResource CardHeading}"/>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*"/>
+                            <ColumnDefinition Width="3*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,14,0">
+                            <TextBlock x:Name="TargetLanguageLabel" Text="目标语种" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="TranslationTargetLanguageBox" DisplayMemberPath="Name" SelectedValuePath="Id"
+                                      AutomationProperties.LabeledBy="{Binding ElementName=TargetLanguageLabel}"/>
+                        </StackPanel>
+                        <StackPanel x:Name="TranslationPromptPresetPanel" Grid.Column="1">
+                            <TextBlock x:Name="PromptPresetLabel" Text="Prompt 模板" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="TranslationPromptPresetBox" DisplayMemberPath="Name" SelectedValuePath="Id"
+                                      AutomationProperties.LabeledBy="{Binding ElementName=PromptPresetLabel}"
+                                      SelectionChanged="PromptPresetChanged"/>
+                        </StackPanel>
+                    </Grid>
+                    <StackPanel x:Name="TranslationCustomPromptFields" Visibility="Collapsed" IsEnabled="False" Margin="0,0,0,12">
+                        <TextBlock Text="可用的占位符有 {tgtlang}、{speaker}、{glossary} 和 {sentence}。"
+                                   Style="{DynamicResource MutedText}" Margin="0,0,0,5"/>
+                        <TextBlock x:Name="SystemPromptLabel" Text="System Prompt" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="TranslationSystemPromptBox" AcceptsReturn="True" Height="68" TextWrapping="Wrap"
+                                 VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" Margin="0,0,0,9"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=SystemPromptLabel}"/>
+                        <TextBlock x:Name="UserPromptLabel" Text="User Prompt" Style="{StaticResource FieldLabel}"/>
+                        <TextBox x:Name="TranslationUserPromptBox" AcceptsReturn="True" Height="68" TextWrapping="Wrap"
+                                 VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=UserPromptLabel}"/>
+                    </StackPanel>
+                    <UniformGrid Columns="5" Margin="0,0,0,12">
+                        <StackPanel x:Name="TranslationContextPanel" Margin="0,0,10,0">
+                            <TextBlock x:Name="ContextWindowLabel" Text="上下文句数" Style="{StaticResource FieldLabel}"/>
+                            <TextBox x:Name="TranslationContextWindowBox" AutomationProperties.LabeledBy="{Binding ElementName=ContextWindowLabel}"
+                                     ToolTip="0 到 10 句"/>
+                        </StackPanel>
+                        <StackPanel x:Name="TranslationTemperaturePanel" Margin="0,0,10,0">
+                            <TextBlock x:Name="TemperatureLabel" Text="温度" Style="{StaticResource FieldLabel}"/>
+                            <TextBox x:Name="TranslationTemperatureBox" AutomationProperties.LabeledBy="{Binding ElementName=TemperatureLabel}"
+                                     ToolTip="0 到 1.5"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock x:Name="TimeoutLabel" Text="超时（秒）" Style="{StaticResource FieldLabel}"/>
+                            <TextBox x:Name="TranslationTimeoutBox" AutomationProperties.LabeledBy="{Binding ElementName=TimeoutLabel}"
+                                     ToolTip="5 到 600 秒"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,0">
+                            <TextBlock x:Name="IntervalLabel" Text="请求间隔（毫秒）" Style="{StaticResource FieldLabel}"/>
+                            <TextBox x:Name="TranslationRequestIntervalBox" AutomationProperties.LabeledBy="{Binding ElementName=IntervalLabel}"
+                                     ToolTip="0 到 10000 毫秒"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock x:Name="ConcurrencyLabel" Text="并发数" Style="{StaticResource FieldLabel}"/>
+                            <TextBox x:Name="TranslationMaxConcurrencyBox" AutomationProperties.LabeledBy="{Binding ElementName=ConcurrencyLabel}"
+                                     ToolTip="1 到 4。大模型启用上下文时按顺序翻译。"/>
+                        </StackPanel>
+                    </UniformGrid>
+                    <DockPanel>
+                        <Button x:Name="TranslationSaveSettingsButton" DockPanel.Dock="Right" Content="保存设置"
+                                Style="{DynamicResource Primary}" Click="SaveSettings"/>
+                        <CheckBox x:Name="TranslationStreamBox" DockPanel.Dock="Left" Content="流式输出"
+                                  VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <CheckBox x:Name="TranslationGlossaryProtectionBox" DockPanel.Dock="Left" Content="启用术语占位符保护"
+                                  ToolTip="传统机翻发送前将命中的术语表词条替换为占位符，翻译完成后精确还原"
+                                  VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
+                        <TextBlock x:Name="TranslationSaveStatusLabel" Style="{DynamicResource MutedText}"
+                                   AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+            <Border Style="{DynamicResource Card}">
+                <StackPanel>
+                    <TextBlock Text="术语表管理" Style="{StaticResource CardHeading}"/>
+                    <WrapPanel Margin="0,0,0,9">
+                        <ComboBox x:Name="TranslationGlossaryScopeBox" MinWidth="154" SelectedValuePath="Tag" Margin="0,0,8,4"
+                                  AutomationProperties.Name="术语表范围" SelectionChanged="GlossaryScopeChanged">
+                            <ComboBoxItem Content="全局术语表" Tag="global"/>
+                            <ComboBoxItem x:Name="TranslationProjectGlossaryOption" Content="当前项目术语表" Tag="project" IsEnabled="False"/>
+                        </ComboBox>
+                        <Button x:Name="TranslationAddGlossaryButton" Content="新增词条" Click="AddGlossaryEntry" Margin="0,0,8,4"/>
+                        <Button x:Name="TranslationDeleteGlossaryButton" Content="删除选中词条" Click="DeleteGlossaryEntries"
+                                Margin="0,0,8,4" IsEnabled="False"/>
+                        <Button x:Name="TranslationImportSpeakersButton" Content="从当前项目说话人导入" Click="ImportSpeakers"
+                                Margin="0,0,0,4" IsEnabled="False"/>
+                    </WrapPanel>
+                    <DataGrid x:Name="TranslationGlossaryGrid" Height="232" AutoGenerateColumns="False" CanUserAddRows="False"
+                              CanUserDeleteRows="False" SelectionMode="Extended" HeadersVisibility="Column"
+                              AutomationProperties.Name="术语表词条" SelectionChanged="GlossarySelectionChanged"
+                              Background="White" Foreground="{DynamicResource Ink}" BorderBrush="{DynamicResource Line}">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="原文" Width="*" Binding="{Binding Source, UpdateSourceTrigger=PropertyChanged}"/>
+                            <DataGridTextColumn Header="译文" Width="*" Binding="{Binding Target, UpdateSourceTrigger=PropertyChanged}"/>
+                            <DataGridTextColumn Header="备注" Width="*" Binding="{Binding Note, UpdateSourceTrigger=PropertyChanged}"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <DockPanel Margin="0,10,0,0">
+                        <Button x:Name="TranslationSaveGlossaryButton" DockPanel.Dock="Right" Style="{DynamicResource Primary}"
+                                Content="保存术语表" Click="SaveGlossary"/>
+                        <TextBlock x:Name="TranslationGlossaryStatusLabel" Style="{DynamicResource MutedText}" VerticalAlignment="Center"
+                                   AutomationProperties.LiveSetting="Polite" Margin="0,0,12,0"/>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

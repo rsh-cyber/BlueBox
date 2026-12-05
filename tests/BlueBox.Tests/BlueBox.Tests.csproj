@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/BlueBox.Core/BlueBox.Core.csproj" />
+    <ProjectReference Include="../../src/BlueBox.Desktop/BlueBox.Desktop.csproj" />
+    <ProjectReference Include="../../src/BlueBox.Cli/BlueBox.Cli.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

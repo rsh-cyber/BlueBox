@@ -1,0 +1,2 @@
+# The bundled model and tokenizer are fingerprinted as bytes.
+vendor/multilingual-e5-small-int8/** -text

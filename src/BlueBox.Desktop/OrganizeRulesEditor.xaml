@@ -1,0 +1,93 @@
+<UserControl x:Class="BlueBox.Desktop.OrganizeRulesEditor"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="Field" TargetType="StackPanel">
+            <Setter Property="Margin" Value="0,3,10,6"/>
+        </Style>
+        <Style x:Key="Filter" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="AcceptsReturn" Value="True"/>
+            <Setter Property="MinLines" Value="1"/>
+            <Setter Property="MaxLines" Value="3"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+        </Style>
+    </UserControl.Resources>
+    <Border Style="{DynamicResource Card}">
+        <StackPanel>
+            <TextBlock FontSize="18" FontWeight="SemiBold" Text="整理规则"/>
+            <TextBlock x:Name="RulesPath" Margin="0,6,0,2" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"/>
+            <TextBlock x:Name="RulesDiskStatus" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Style="{DynamicResource MutedText}" Text="优先级从高到低为命令行 --rules、项目规则、便携规则、内置规则。此处编辑便携规则；高层的同名规则覆盖低层。"/>
+            <StackPanel x:Name="VisualForm" Margin="0,8,0,0">
+                <TextBlock Text="分类规则" FontWeight="SemiBold"/>
+                <DockPanel Margin="0,4,0,4">
+                    <Button DockPanel.Dock="Right" Margin="6,0,0,0" Padding="10,5" Content="移除本条" x:Name="RemoveRuleButton" Click="RemoveRule"/>
+                    <Button DockPanel.Dock="Right" Margin="6,0,0,0" Padding="10,5" Content="添加规则" Click="AddRule"/>
+                    <ComboBox x:Name="RuleList" SelectionChanged="SelectedRuleChanged" AutomationProperties.Name="分类规则列表"/>
+                </DockPanel>
+                <StackPanel x:Name="RuleForm">
+                    <UniformGrid Columns="2">
+                        <StackPanel Style="{StaticResource Field}"><TextBlock Text="规则 ID"/><TextBox x:Name="RuleId" Tag="id" TextChanged="EditRuleText"/></StackPanel>
+                        <StackPanel Style="{StaticResource Field}"><TextBlock Text="优先级（默认 100，较小者优先）"/><TextBox x:Name="RulePriority" Tag="priority" TextChanged="EditRuleText"/></StackPanel>
+                        <StackPanel Style="{StaticResource Field}"><TextBlock Text="目标分类"/><TextBox x:Name="RuleTargetCategory" Tag="targetCategory" TextChanged="EditRuleText"/></StackPanel>
+                        <StackPanel Style="{StaticResource Field}"><TextBlock Text="目标分组"/><TextBox x:Name="RuleTargetGroup" Tag="targetGroup" TextChanged="EditRuleText"/></StackPanel>
+                    </UniformGrid>
+                    <WrapPanel Margin="0,3,0,5">
+                        <CheckBox x:Name="RuleEnabled" Tag="enabled" Content="启用规则" Margin="0,0,20,0" Checked="EditRuleToggle" Unchecked="EditRuleToggle"/>
+                        <CheckBox x:Name="RuleOverride" Tag="overrideBuiltin" Content="覆盖内置分类" Checked="EditRuleToggle" Unchecked="EditRuleToggle"/>
+                    </WrapPanel>
+                    <TextBlock Text="说明"/>
+                    <TextBox x:Name="RuleEvidence" Tag="evidence" TextChanged="EditRuleText" Style="{StaticResource Filter}"/>
+                    <Expander Header="匹配条件（每行填写一项）" Margin="0,9,0,3">
+                        <UniformGrid Columns="2">
+                            <StackPanel Style="{StaticResource Field}"><TextBlock Text="引擎名称或 ID"/><TextBox x:Name="RuleEngines" Tag="engines" Style="{StaticResource Filter}" TextChanged="EditRuleText"/></StackPanel>
+                            <StackPanel Style="{StaticResource Field}"><TextBlock Text="资源类型"/><TextBox x:Name="RuleKinds" Tag="kinds" Style="{StaticResource Filter}" TextChanged="EditRuleText"/></StackPanel>
+                            <StackPanel Style="{StaticResource Field}"><TextBlock Text="扩展名"/><TextBox x:Name="RuleExtensions" Tag="extensions" Style="{StaticResource Filter}" TextChanged="EditRuleText"/></StackPanel>
+                            <StackPanel Style="{StaticResource Field}"><TextBlock Text="路径前缀"/><TextBox x:Name="RulePrefixes" Tag="pathPrefixes" Style="{StaticResource Filter}" TextChanged="EditRuleText"/></StackPanel>
+                            <StackPanel Style="{StaticResource Field}"><TextBlock Text="路径段"/><TextBox x:Name="RuleSegments" Tag="pathSegments" Style="{StaticResource Filter}" TextChanged="EditRuleText"/></StackPanel>
+                            <StackPanel Style="{StaticResource Field}"><TextBlock Text="文件名通配符"/><TextBox x:Name="RuleGlobs" Tag="fileNameGlobs" Style="{StaticResource Filter}" TextChanged="EditRuleText"/></StackPanel>
+                        </UniformGrid>
+                    </Expander>
+                </StackPanel>
+                <Expander Header="分类目录映射" Margin="0,6,0,3">
+                    <StackPanel>
+                        <ItemsControl x:Name="FolderMappings">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,4,0,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBox Grid.Column="0" Margin="0,0,6,0" Text="{Binding Category, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="分类名称"/>
+                                        <TextBox Grid.Column="1" Margin="0,0,6,0" Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="相对目录"/>
+                                        <Button Grid.Column="2" Content="移除" Padding="10,5" Click="RemoveFolder"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button HorizontalAlignment="Left" Margin="0,5,0,0" Padding="10,5" Content="添加分类目录" Click="AddFolder"/>
+                    </StackPanel>
+                </Expander>
+                <Expander Header="文本视图（方框实心表示跟随低层设置）" Margin="0,6,0,3">
+                    <WrapPanel Margin="0,6,0,3">
+                        <CheckBox x:Name="ByScript" IsThreeState="True" Tag="byScript" Content="按脚本" Margin="0,0,14,0" Checked="EditView" Unchecked="EditView" Indeterminate="EditView"/>
+                        <CheckBox x:Name="StoryFullText" IsThreeState="True" Tag="storyFullText" Content="剧情全文" Margin="0,0,14,0" Checked="EditView" Unchecked="EditView" Indeterminate="EditView"/>
+                        <CheckBox x:Name="BySpeaker" IsThreeState="True" Tag="bySpeaker" Content="按说话人" Margin="0,0,14,0" Checked="EditView" Unchecked="EditView" Indeterminate="EditView"/>
+                        <CheckBox x:Name="TranslationViews" IsThreeState="True" Tag="translationViews" Content="翻译视图" Checked="EditView" Unchecked="EditView" Indeterminate="EditView"/>
+                    </WrapPanel>
+                </Expander>
+            </StackPanel>
+            <Expander x:Name="JsonSection" Header="JSON 源码预览与编辑" Margin="0,7,0,3">
+                <TextBox x:Name="RulesJson" FontFamily="Consolas, Microsoft YaHei UI" TextChanged="SourceChanged" AcceptsReturn="True"
+                    AcceptsTab="True" MinLines="4" MaxLines="12" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+            </Expander>
+            <TextBlock x:Name="RuleValidation" Margin="0,5,0,4" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <WrapPanel>
+                <Button Margin="0,4,6,0" Padding="12,7" Content="校验规则" Click="ClickValidate"/>
+                <Button x:Name="SaveRulesButton" Margin="0,4,6,0" Padding="12,7" Style="{DynamicResource Primary}" Content="保存规则" Click="ClickSave"/>
+                <Button Margin="0,4,6,0" Padding="12,7" Content="载入示例模板" Click="ClickExample"/>
+                <Button Margin="0,4,6,0" Padding="12,7" Content="重新载入文件" Click="ClickReload"/>
+                <Button x:Name="DeleteRulesButton" Margin="0,4,6,0" Padding="12,7" Content="删除并恢复默认规则" Click="ClickDelete"/>
+                <Button x:Name="ReorganizeButton" Margin="0,4,6,0" Padding="12,7" Content="按新规则重新整理" Click="ClickReorganize"/>
+            </WrapPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

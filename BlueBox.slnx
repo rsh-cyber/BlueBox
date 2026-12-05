@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/BlueBox.Core/BlueBox.Core.csproj"/>
+  <Project Path="src/BlueBox.Cli/BlueBox.Cli.csproj"/>
+  <Project Path="src/BlueBox.Desktop/BlueBox.Desktop.csproj"/>
+  <Project Path="tests/BlueBox.Tests/BlueBox.Tests.csproj"/>
+</Solution>

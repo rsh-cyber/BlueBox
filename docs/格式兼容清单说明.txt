@@ -1,0 +1,21 @@
+GARbro 对照清单（本机发行版）
+
+发行目录的查询文件为“格式兼容清单.json”，开发工作区以对应版本引擎库目录的“格式兼容清单.json”为准。“旧工具格式接入清单.json”保留早期基线。每个格式处理类使用 assembly 和 fullName 的组合标识。查某个格式时先检索 tag，再核对 category、support 和 scope。一个标签可能同时对应归档浏览与图像解码。
+
+formats
+本机三个插件有 1,192 个具体格式处理类，基础程序集另有 8 个。全表 1,200 项包括 658 个归档处理类、441 个图像处理类、90 个音频处理类和 11 个脚本处理类。additionalInheritanceMatch 标识旧清单遗漏的 22 个跨程序集派生类。722 项提供可核对的主签名字节 signatureHex。同一字节序列允许多个处理类共用。程序中的可提取状态还需目录、范围和校验检查。
+
+configurationGroups
+79 个分组记录本机 Formats.dat 的配置结构。每组的 handlers 指向格式处理类，fields 记录原字段。字典项、列表项及集合项共 2,652 个，含作品名、预设、数字标识及重复引用。另有 11 个数组字段仅记录类型与长度。库中 XP3 的 KnownSchemes 有 494 项，NoCryptTitles 有 451 项。YPF 的 KnownSchemes 有 82 项。引用列表的作品名不能直接决定蓝匣对某份发行包的支持程度。
+
+schemeTypes 与 exeAliases
+schemeTypes 收录 192 个可通过配置数据类型、基类或加解密接口识别的具体类型。exeAliases 收录数据库的 1,149 条启动文件键与作品名映射，可用于人工查找别名。内嵌在方法中的算法和动态计算的参数需另行研究。
+
+blueBoxExtensions
+单列蓝匣独立支持的 PSB v2/v3 静态场景与配音引用。XP3 行的 scope 说明已经验证的名称映射、Cx 配置和载荷恢复范围。这些内容均按包内结构核对，某份游戏的恢复情况请查项目的封包覆盖报告。
+
+支持状态
+partial 表示已有独立实现覆盖 scope 中的场景，适配其他变体还需样本验证。unverified 表示此处理类待核对或实现。reference-only 表示配置或类型仅作比对。查看实际案例时，优先结合本版提取报告和当前作品的数据。
+
+溯源与复核
+sourceAssemblies 记录四个程序集的版本、MVID 和 SHA-256。sourceDatabase 与 gameDataFiles 记录 Formats.dat 及同目录原始文件的大小和 SHA-256。当前数据库版本为 148。开发工作区可在 PowerShell 7.6 运行 scripts/InventoryLegacyFormats.ps1 重新生成。生成器用 PE 元数据和 .NET 的只读 NRBF 记录 API，无需加载旧解码器。发布时只需随附生成的 JSON。

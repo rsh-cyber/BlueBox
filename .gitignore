@@ -1,0 +1,12 @@
+bin/
+obj/
+release/
+artifacts/
+.build-home/
+.packages/
+__pycache__/
+*.sqlite3-wal
+*.sqlite3-shm
+# Large optional offline assets (>100 MB, bundled in GitHub Release full ZIP)
+docs/0.5.27_引擎库/引擎库.sqlite3
+vendor/multilingual-e5-small-int8/model_int8.onnx

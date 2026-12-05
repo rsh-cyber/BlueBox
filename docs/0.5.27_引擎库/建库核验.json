@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "distribution": {
+    "files": 127,
+    "bytes": 68131415
+  },
+  "counts": {
+    "distribution_file": 127,
+    "assembly": 69,
+    "type_definition": 3683,
+    "method_definition": 20329,
+    "reader": 1200,
+    "scheme_group": 79,
+    "exe_alias": 1149,
+    "config_type": 205,
+    "reference_alias": 28,
+    "nc_lookup": 506918,
+    "nc_name": 382796,
+    "shared_primary_signature": 60,
+    "auxiliary_binary": 6,
+    "xml_member": 30513,
+    "list_line": 375890,
+    "graph_schema": 276,
+    "graph_node": 84255,
+    "scheme_case": 2652,
+    "reader_hint": 1869,
+    "family": 18,
+    "family_reader": 80,
+    "capability": 10,
+    "observation": 118,
+    "experiment": 40,
+    "source_document": 83,
+    "screened_folder": 25,
+    "work_alias": 37,
+    "diagnostic_rule": 9,
+    "catalog_entry": 5759
+  },
+  "support": {
+    "partial": 1194,
+    "unverified": 6
+  },
+  "categories": {
+    "ImageFormat": 441,
+    "ArchiveFormat": 658,
+    "AudioFormat": 90,
+    "ScriptFormat": 11
+  },
+  "scope": "本机发布版本的静态资料、独立实现范围与分版本实测",
+  "integrity": "ok",
+  "foreignKeyViolations": 0,
+  "sha256": {
+    "引擎库.sqlite3": "66923e98a00f3d4ede7a995f44709f837cd08d1ec8942a163913f6cdd3db2de7",
+    "引擎库.html": "cb9820a1e0e843552b00e3cccd9b14c065610a885881dcd284654f3736d2406e",
+    "封包主签名.json": "21eb47583ec92b2a3f221dec6b8e6b7add5fe9b3983ef6ad8a40f76af3e94ffd"
+  }
+}

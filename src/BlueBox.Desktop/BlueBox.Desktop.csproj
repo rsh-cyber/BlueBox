@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup>
+<OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
+<UseWPF>true</UseWPF><AssemblyName>BlueBox</AssemblyName><RootNamespace>BlueBox.Desktop</RootNamespace>
+<BlueBoxEngineLibraryDir Condition="'$(BlueBoxEngineLibraryDir)'=='' and Exists('$(MSBuildThisFileDirectory)../../docs/0.5.27_引擎库/核验清单.json')">$(MSBuildThisFileDirectory)../../docs/0.5.27_引擎库</BlueBoxEngineLibraryDir>
+<BlueBoxEngineLibraryDir Condition="'$(BlueBoxEngineLibraryDir)'==''">$(MSBuildThisFileDirectory)../../docs/引擎库</BlueBoxEngineLibraryDir>
+<ApplicationManifest>app.manifest</ApplicationManifest><ApplicationIcon>assets/bluebox.ico</ApplicationIcon>
+</PropertyGroup>
+<ItemGroup><ProjectReference Include="../BlueBox.Core/BlueBox.Core.csproj"/>
+<InternalsVisibleTo Include="BlueBox.Tests"/>
+<Resource Include="assets/bluebox.ico"/>
+<PackageReference Include="NVorbis" Version="0.10.5" GeneratePathProperty="true"/></ItemGroup>
+<ItemGroup>
+  <Content Include="../../docs/Cx格式参数来源.txt;../../docs/Cx-上游许可.txt;../../docs/CMVS-数值表许可.txt;../../docs/Abogado-字节映射表许可.txt;../../docs/AGES-Mk2_FCD格式参数来源.txt;../../docs/Mebius-音频表许可.txt;../../docs/bzip2-数值表许可.txt" Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="../../docs/0.5.27_使用说明.txt" Link="使用说明.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="$(BlueBoxEngineLibraryDir)/读取器验收明细.json;$(BlueBoxEngineLibraryDir)/核验*.*;$(BlueBoxEngineLibraryDir)/封包运行时签名.json;$(BlueBoxEngineLibraryDir)/引擎库.html;$(BlueBoxEngineLibraryDir)/建库核验.json;$(BlueBoxEngineLibraryDir)/使用说明.md;$(BlueBoxEngineLibraryDir)/封包主签名.json" Link="引擎库/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="$(BlueBoxEngineLibraryDir)/引擎库.sqlite3" Condition="Exists('$(BlueBoxEngineLibraryDir)/引擎库.sqlite3')" Link="引擎库/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="$(BlueBoxEngineLibraryDir)/格式兼容清单.json" Link="格式兼容清单.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="../../docs/格式兼容清单说明.txt" Link="格式兼容清单说明.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="$(PkgNVorbis)/LICENSE" Link="licenses/nvorbis-0.10.5-LICENSE" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="../../docs/zstdsharp-0.9.1-LICENSE.txt;../../docs/zstandard-1.6.0-LICENSE.txt;../../docs/zstdsharp-0.9.1-source.json" Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="$(MSBuildSDKsPath)/../../../LICENSE.txt" Link="licenses/Microsoft-dotnet-LICENSE.txt" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="$(MSBuildSDKsPath)/../../../ThirdPartyNotices.txt" Link="licenses/Microsoft-dotnet-ThirdPartyNotices.txt" CopyToPublishDirectory="PreserveNewest"/>
+</ItemGroup>
+<Import Project="../BlueBox.Portable.props"/>
+</Project>

@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <BlueBoxFFmpegDir Condition="'$(BlueBoxFFmpegDir)'==''">$(MSBuildThisFileDirectory)../../../04_工具/FFmpeg</BlueBoxFFmpegDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(MSBuildThisFileDirectory)../skill/**/*.md" Link="skill/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(MSBuildThisFileDirectory)../vendor/libwebp-1.6.0/dwebp.exe;$(MSBuildThisFileDirectory)../vendor/libwebp-1.6.0/COPYING;$(MSBuildThisFileDirectory)../vendor/libwebp-1.6.0/PATENTS;$(MSBuildThisFileDirectory)../vendor/libwebp-1.6.0/source.json"
+             Link="tools/webp/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(BlueBoxFFmpegDir)/ffmpeg.exe;$(BlueBoxFFmpegDir)/ffprobe.exe;$(BlueBoxFFmpegDir)/LICENSE;$(BlueBoxFFmpegDir)/README.txt;$(BlueBoxFFmpegDir)/build-info.txt"
+             Condition="Exists('$(BlueBoxFFmpegDir)/ffmpeg.exe')" Link="tools/ffmpeg/%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

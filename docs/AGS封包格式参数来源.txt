@@ -1,0 +1,2 @@
+本地 GARbro GameData/Formats.dat SHA-256 dc44a2675989dbdd9f6bab074d31eeecf9cedd5bbff4931a0feee6bbee4dbe8f
+保留文件名和字节初值/步长数值。蓝匣以载荷签名确认唯一方案后读取。

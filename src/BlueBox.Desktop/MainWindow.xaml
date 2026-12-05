@@ -1,0 +1,641 @@
+<Window x:Class="BlueBox.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:BlueBox.Desktop"
+FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResource Ink}" Background="#F3F6FC" Title="蓝匣 · Gal 资源工坊" Width="1320" Height="880" MinWidth="1080" MinHeight="720" WindowStartupLocation="CenterScreen" AllowDrop="True" Drop="FolderDrop" Closing="WindowClosing">
+<Window.Resources>
+<local:ThumbnailConverter x:Key="Thumb"/><local:FileNameConverter x:Key="FileName"/>
+<local:PatchExcerptConverter x:Key="PatchExcerpt"/>
+<local:AuxTranslatedBadgeConverter x:Key="AuxTranslatedBadgeVisibility"/>
+<local:AuxBatchCheckedConverter x:Key="AuxBatchChecked"/>
+<DrawingBrush x:Key="Checker" TileMode="Tile" Viewport="0,0,20,20" ViewportUnits="Absolute"><DrawingBrush.Drawing><DrawingGroup><GeometryDrawing Brush="#F6F8FC" Geometry="M0,0 L20,0 20,20 0,20Z"/><GeometryDrawing Brush="#EBEFF6" Geometry="M0,0 L10,0 10,10 0,10Z M10,10 L20,10 20,20 10,20Z"/></DrawingGroup></DrawingBrush.Drawing></DrawingBrush>
+<Style x:Key="RecyclingLayerPicker" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+    <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+    <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+    <Setter Property="VirtualizingPanel.ScrollUnit" Value="Item"/>
+    <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+    <Setter Property="ScrollViewer.IsDeferredScrollingEnabled" Value="True"/>
+    <Setter Property="ItemsPanel"><Setter.Value><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></Setter.Value></Setter>
+</Style>
+<DataTemplate x:Key="LegacyLayerItem">
+    <DockPanel Margin="1,2">
+        <Border Width="40" Height="40" Background="{StaticResource Checker}" CornerRadius="3" Margin="0,0,7,0">
+            <Image Source="{Binding PreviewPath, Converter={StaticResource Thumb}}" Stretch="Uniform"/>
+        </Border>
+        <TextBlock Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+    </DockPanel>
+</DataTemplate>
+<DataTemplate x:Key="StoryRow">
+    <Grid Background="Transparent">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <CheckBox x:Name="AuxBatchCheck" VerticalAlignment="Center" Margin="0,0,8,0" Click="AuxiliaryItemCheckClick"
+                  AutomationProperties.Name="选择此台词进行批量翻译"
+                  Visibility="{Binding Path=(local:AuxTranslatedBadgeConverter.BatchMode), RelativeSource={RelativeSource Self}}">
+            <CheckBox.IsChecked>
+                <MultiBinding Mode="OneWay" Converter="{StaticResource AuxBatchChecked}">
+                    <Binding/>
+                    <Binding Path="(local:AuxTranslatedBadgeConverter.BatchSelection)" RelativeSource="{RelativeSource Self}"/>
+                </MultiBinding>
+            </CheckBox.IsChecked>
+        </CheckBox>
+        <StackPanel Grid.Column="1">
+            <DockPanel><TextBlock Text="{Binding SequenceLabel}" Margin="0,0,8,0" Foreground="{StaticResource Muted}" FontSize="11"/><TextBlock Text="{Binding DisplaySpeaker}" Foreground="#2C69D7" FontSize="11"/><TextBlock Text="{Binding VoiceLabel}" Foreground="{StaticResource Muted}" FontSize="10" HorizontalAlignment="Right"/></DockPanel>
+            <DockPanel Margin="0,5,0,0">
+                <Border x:Name="AuxTranslatedBadge" DockPanel.Dock="Right" VerticalAlignment="Bottom" Margin="6,0,0,0"
+                        Padding="5,1" Background="#E8F5EB" CornerRadius="4">
+                    <Border.Visibility>
+                        <MultiBinding Mode="OneWay" Converter="{StaticResource AuxTranslatedBadgeVisibility}">
+                            <Binding/>
+                            <Binding Path="(local:AuxTranslatedBadgeConverter.Context)" RelativeSource="{RelativeSource Self}"/>
+                        </MultiBinding>
+                    </Border.Visibility>
+                    <TextBlock Text="已译" FontSize="10" Foreground="#235B3B"/>
+                </Border>
+                <TextBlock Text="{Binding Excerpt}" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+        </StackPanel>
+    </Grid>
+</DataTemplate>
+<DataTemplate x:Key="PatchRow">
+    <StackPanel>
+        <DockPanel><TextBlock Text="{Binding SequenceLabel}" Margin="0,0,8,0" Foreground="{StaticResource Muted}" FontSize="11"/><TextBlock Text="{Binding DisplaySpeaker}" Foreground="#2C69D7" FontSize="11"/><TextBlock Text="{Binding VoiceLabel}" Foreground="{StaticResource Muted}" FontSize="10" HorizontalAlignment="Right"/></DockPanel>
+        <TextBlock x:Name="PatchExcerptText" Margin="0,5,0,0" TextTrimming="CharacterEllipsis">
+            <TextBlock.Text>
+                <MultiBinding Mode="OneWay" Converter="{StaticResource PatchExcerpt}">
+                    <Binding/>
+                    <Binding Path="Tag" RelativeSource="{RelativeSource AncestorType=ListBox}"/>
+                </MultiBinding>
+            </TextBlock.Text>
+        </TextBlock>
+    </StackPanel>
+</DataTemplate>
+</Window.Resources>
+<Grid x:Name="RootVisual" Background="#F3F6FC"><Grid.ColumnDefinitions><ColumnDefinition Width="194"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+<Border Background="#10264B">
+<Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+<StackPanel Margin="26,30,20,30"><Image x:Name="SidebarAppIcon" Source="pack://application:,,,/BlueBox;component/assets/bluebox.ico" Width="44" Height="44" HorizontalAlignment="Left" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/><TextBlock Text="蓝匣" Foreground="White" FontSize="28" FontWeight="SemiBold" Margin="0,13,0,0"/><TextBlock Text="GAL RESOURCE STUDIO" Foreground="#91ABD1" FontSize="9" Margin="0,4,0,0"/></StackPanel>
+<StackPanel Grid.Row="1">
+<TextBlock Text="工作空间" Foreground="#7897C4" FontSize="11" Margin="26,0,0,13"/>
+<Button x:Name="NavLibrary" Content="▦    资源库" Style="{StaticResource Navigation}" Click="ShowLibrary" IsEnabled="{Binding CanStartAction}"/>
+<Button x:Name="NavExtraction" Content="↗    提取资源" Style="{StaticResource Navigation}" Click="ShowTask" IsEnabled="{Binding CanStartAction}"/>
+<Button x:Name="NavVideos" Content="▷    视频" Style="{StaticResource Navigation}" Click="ShowVideos" IsEnabled="{Binding CanStartAction}"/>
+<Button x:Name="ComposerNavButton" Content="◈    本游戏立绘" Style="{StaticResource Navigation}" Click="ShowComposer" IsEnabled="False"/>
+<Button x:Name="NavCoExtract" Content="✨    AI 共解" Style="{StaticResource Navigation}" Click="ShowCoExtract" IsEnabled="{Binding CanStartAction}"/>
+<Button x:Name="NavSettings" Content="⚙    设置" Style="{StaticResource Navigation}" Click="ShowSettings" IsEnabled="{Binding CanStartAction}"/>
+</StackPanel>
+<StackPanel Grid.Row="2" Margin="26,20,20,24"><Border Background="#203D64" CornerRadius="7" Padding="9,5" HorizontalAlignment="Left"><TextBlock x:Name="SidebarVersionText" Foreground="#B8D3FC" FontSize="11"/></Border></StackPanel>
+</Grid></Border>
+<Grid Grid.Column="1"><Grid.RowDefinitions><RowDefinition Height="80"/><RowDefinition Height="*"/><RowDefinition Height="40"/></Grid.RowDefinitions>
+<Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+<Grid Margin="28,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+<StackPanel VerticalAlignment="Center"><TextBlock Text="Gal 资源工坊" FontSize="19" FontWeight="SemiBold"/><TextBlock Text="提取素材，顺便整理下" Foreground="{StaticResource Muted}" FontSize="11" Margin="0,4,0,0"/></StackPanel>
+<StackPanel x:Name="HeaderTaskActions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Height="40" Visibility="Collapsed">
+<Button Content="＋  选择游戏文件夹" Style="{StaticResource Primary}" Click="ChooseGame" IsEnabled="{Binding CanStartAction}"/>
+</StackPanel>
+<StackPanel x:Name="HeaderLibraryActions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Height="40"><Button x:Name="PortraitLibraryButton" Content="打开立绘坐标表…" Click="OpenExternalPortraitTable" IsEnabled="{Binding CanStartAction}" Margin="0,0,10,0"/><Button Content="添加已有结果" Click="OpenExisting" IsEnabled="{Binding CanStartAction}" Margin="0,0,10,0"/><Button Content="提取资源  →" Click="ShowTask" Style="{StaticResource Primary}" IsEnabled="{Binding CanStartAction}"/></StackPanel>
+</Grid></Border>
+<Grid Grid.Row="1" Margin="28,23,28,12">
+<ScrollViewer x:Name="ExtractionView" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+<StackPanel>
+<TextBlock Text="提取资源" FontSize="30" FontWeight="SemiBold"/><TextBlock Text="从一个文件夹开始，自动寻找提取入口。" Style="{StaticResource MutedText}" Margin="0,5,0,20"/>
+<Border x:Name="OutputPanel" Style="{StaticResource Card}" Margin="0,0,0,17" Padding="18">
+<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+<StackPanel Margin="0,0,16,0"><TextBlock Text="解包保存位置" FontSize="15" FontWeight="SemiBold"/><TextBox x:Name="OutputLabel" IsReadOnly="True" Margin="0,7,0,0" Padding="8,5" ToolTip="选择父文件夹后，为每个游戏自动创建独立项目"/><TextBlock x:Name="OutputProjectLabel" FontSize="11" Style="{StaticResource MutedText}" Margin="0,7,0,0"/>
+<CheckBox x:Name="AutoComposeBox" Content="支持时，随解包生成本游戏立绘" IsChecked="True" Margin="0,9,0,0" IsEnabled="{Binding CanStartAction}"/></StackPanel>
+<Button x:Name="ChooseOutputButton" Grid.Column="1" Content="选择保存文件夹…" Click="ChangeOutput" VerticalAlignment="Top" Margin="0,24,0,0" IsEnabled="{Binding CanStartAction}"/>
+</Grid></Border>
+
+<Border x:Name="HeroPanel" CornerRadius="19" Padding="28" MinHeight="196"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#2469ED" Offset="0"/><GradientStop Color="#1747B4" Offset="1"/></LinearGradientBrush></Border.Background>
+<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="210"/></Grid.ColumnDefinitions>
+<StackPanel VerticalAlignment="Center"><TextBlock Text="选择文件夹，其余交给蓝匣。" Foreground="White" FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="检索资源包与子目录，整理媒体，关联原文与原语音。" Foreground="#D5E5FF" TextWrapping="Wrap" Margin="0,11,0,20" LineHeight="22"/><Button Content="选择游戏文件夹  →" Click="ChooseGame" Foreground="#1857CB" Background="White" BorderThickness="0" HorizontalAlignment="Left" FontWeight="SemiBold" IsEnabled="{Binding CanStartAction}"/></StackPanel>
+<Canvas Grid.Column="1" Width="188" Height="132" VerticalAlignment="Center"><Path Fill="#689BFF" Opacity="0.65" Data="M12,29 L70,29 88,44 176,44 176,118 12,118 Z"/><Path Fill="#B5D2FF" Data="M22,40 L76,40 94,54 185,54 165,125 8,125 Z"/><Path Fill="#E6F0FF" Data="M43,21 L144,21 153,93 35,93 Z"/><Path Stroke="#6397F6" StrokeThickness="4" Data="M62,42 L126,42 M62,56 L132,56 M62,70 L111,70"/><Path Fill="#88B4FF" Data="M10,68 L185,68 166,128 9,128 Z"/><TextBlock Text="＋" Foreground="#2B63C9" FontSize="30" Canvas.Left="84" Canvas.Top="79"/></Canvas>
+</Grid></Border>
+<StackPanel x:Name="FeaturePanel" Margin="0,17,0,20">
+<UniformGrid Columns="3">
+<Border Style="{StaticResource Card}" Margin="0,0,10,0"><StackPanel><TextBlock Text="自动检索" FontWeight="SemiBold" FontSize="15"/><TextBlock Text="子目录、封包与程序入口" Style="{StaticResource MutedText}" FontSize="11" Margin="0,6,0,0"/></StackPanel></Border>
+<Border Style="{StaticResource Card}" Margin="0,0,10,0"><StackPanel><TextBlock Text="独立提取" FontWeight="SemiBold" FontSize="15"/><TextBlock Text="按封包检查可提取的资源" Style="{StaticResource MutedText}" FontSize="11" Margin="0,6,0,0"/></StackPanel></Border>
+<Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="原文 · 原语音" FontWeight="SemiBold" FontSize="15"/><TextBlock Text="保留来源与确定的资源引用" Style="{StaticResource MutedText}" FontSize="11" Margin="0,6,0,0"/></StackPanel></Border>
+</UniformGrid>
+<TextBlock Text="自动整理这块可能应该是这sb解包器唯一好于gar的地方了……..虽然全是bug" Style="{StaticResource MutedText}" FontSize="12" TextWrapping="Wrap" Margin="2,10,0,0"/>
+<TextBlock Text="这边解的经常解不对，最好还是直接找ai共解吧" Style="{StaticResource MutedText}" FontSize="12" TextWrapping="Wrap" Margin="2,4,0,0"/>
+</StackPanel>
+<Border x:Name="DetectionPanel" Style="{StaticResource Card}" Visibility="Collapsed" Margin="0,0,0,20">
+<StackPanel><TextBlock x:Name="DetectionHeading" Text="检索结果" FontSize="17" FontWeight="SemiBold"/><TextBlock x:Name="SourceLabel" Style="{StaticResource MutedText}" Margin="0,8,0,10"/>
+<TextBlock x:Name="DetectedGameTitle" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10"/><ComboBox x:Name="CandidateBox" DisplayMemberPath="Title" SelectionChanged="CandidateChanged" Margin="0,0,0,10" IsEnabled="{Binding CanStartAction}"/>
+<TextBlock x:Name="CandidateDetail" TextWrapping="Wrap" FontSize="13" LineHeight="23"/>
+<TextBlock x:Name="EntryLabel" Style="{StaticResource MutedText}" FontSize="11" Margin="0,6,0,13"/>
+<Expander x:Name="RecognitionExpander" Header="识别依据与支持范围" Margin="0,0,0,12"><StackPanel><ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="RecognitionEvidence" Style="{StaticResource MutedText}" FontSize="11" LineHeight="21"/></ScrollViewer><Button Content="保存识别报告" Click="ExportScanReport" HorizontalAlignment="Left" Margin="0,10,0,0" IsEnabled="{Binding CanStartAction}"/></StackPanel></Expander>
+<Button x:Name="ScanParentButton" Content="扫描上一级文件夹" Click="ScanSuggestedParent" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,0,0,13" IsEnabled="{Binding CanStartAction}"/>
+<TextBlock x:Name="CompositionHint" Style="{StaticResource MutedText}" FontSize="11" Margin="0,0,0,12"/><Button x:Name="ExtractButton" Content="开始提取并整理  →" Style="{StaticResource Primary}" Click="StartExtraction" IsEnabled="False" HorizontalAlignment="Right"/>
+</StackPanel></Border>
+<Border x:Name="TaskResultPanel" Style="{StaticResource Card}" Visibility="Collapsed" Margin="0,0,0,20">
+<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+<StackPanel Margin="0,0,18,0"><TextBlock x:Name="TaskResultTitle" FontWeight="SemiBold" FontSize="16" TextWrapping="Wrap"/><TextBlock x:Name="TaskResultDetail" Style="{StaticResource MutedText}" Margin="0,8,0,0" LineHeight="22"/></StackPanel>
+<Button x:Name="ViewTaskResultButton" Grid.Column="1" Content="查看提取结果" Click="ShowTaskResult" VerticalAlignment="Center" IsEnabled="{Binding CanStartAction}"/>
+</Grid></Border>
+<Border x:Name="ProgressPanel" Style="{StaticResource Card}" Visibility="Collapsed" Margin="0,0,0,20"><StackPanel><Grid><TextBlock x:Name="ProgressStage" Text="自动检索" FontWeight="SemiBold"/><Button x:Name="CancelButton" Content="暂停任务" HorizontalAlignment="Right" Padding="12,5" Click="CancelTask"/></Grid><ProgressBar x:Name="TaskBar" Margin="0,14,0,10"/><TextBlock x:Name="ProgressDetail" Style="{StaticResource MutedText}" FontSize="11"/></StackPanel></Border>
+</StackPanel></ScrollViewer>
+<ScrollViewer x:Name="LibraryView" VerticalScrollBarVisibility="Auto">
+<StackPanel>
+<Grid Margin="0,0,0,22"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="270"/></Grid.ColumnDefinitions>
+<StackPanel><TextBlock Text="资源库" FontSize="30" FontWeight="SemiBold"/><TextBlock x:Name="LibraryCountLabel" Text="0 条项目记录 · 保存在本机" Style="{StaticResource MutedText}" Margin="0,6,0,0"/></StackPanel>
+<Button x:Name="RefreshLibraryButton" Grid.Column="1" Content="刷新列表" Click="RefreshLibraryClick" Margin="0,0,10,0" VerticalAlignment="Center" IsEnabled="{Binding CanStartAction}"/>
+<TextBox x:Name="LibrarySearchBox" Grid.Column="2" TextChanged="LibrarySearchChanged" ToolTip="搜索游戏名、引擎或保存路径" AutomationProperties.Name="搜索项目记录" VerticalAlignment="Center"/>
+</Grid>
+<TextBlock Text="提取完成的游戏和添加的已有结果会保存在这里。点击记录可浏览图片、音频与文案。" Style="{StaticResource MutedText}" Margin="0,0,0,20"/>
+<ItemsControl x:Name="RecentItems"><ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+<ItemsControl.ItemTemplate><DataTemplate>
+<Border Style="{StaticResource Card}" Width="318" Margin="0,0,15,15" Padding="3">
+<Grid>
+<Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+<Button x:Name="OpenRecentRecordButton" Style="{StaticResource LibraryRecordOpen}" Click="OpenRecent" Tag="{Binding Root}" AutomationProperties.Name="{Binding Title, StringFormat='打开项目 {0}'}" ToolTip="{Binding Root}" IsEnabled="{Binding CanStartAction, RelativeSource={RelativeSource AncestorType=Window}}">
+<StackPanel>
+<Grid><Border Background="#EAF1FF" CornerRadius="10" Width="46" Height="42" HorizontalAlignment="Left"><TextBlock Text="▦" FontSize="26" Foreground="#3571DD" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+<TextBlock Text="{Binding RecordStatus}" Foreground="#3571DD" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center" MaxWidth="210" TextTrimming="CharacterEllipsis"/></Grid>
+<TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="16" Margin="0,16,0,9" TextWrapping="Wrap" MaxHeight="48"/>
+<Border Background="#EBF2FF" CornerRadius="5" Padding="7,3" HorizontalAlignment="Left" Margin="0,0,0,6">
+<Border.Style><Style TargetType="Border"><Style.Triggers>
+<DataTrigger Binding="{Binding CoExtractionBadge}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+<DataTrigger Binding="{Binding CoExtractionBadge}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+</Style.Triggers></Style></Border.Style>
+<TextBlock Text="{Binding CoExtractionBadge}" Foreground="#255BB2" FontSize="11" FontWeight="SemiBold"/></Border>
+<TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource Muted}" FontSize="11" TextWrapping="Wrap" MinHeight="32"/>
+<TextBlock Text="{Binding Coverage}" Foreground="#466A9E" FontSize="11" TextWrapping="Wrap" Margin="0,6,0,0"/>
+<Border Background="#F4F7FD" CornerRadius="7" Padding="9" Margin="0,12,0,0"><TextBlock Text="{Binding Root}" Foreground="{StaticResource Muted}" FontSize="10" TextTrimming="CharacterEllipsis"/></Border>
+</StackPanel></Button>
+<Grid Grid.Row="1" Margin="16,0,16,10">
+<Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+<TextBlock Text="{Binding RecordTime}" Foreground="{StaticResource Muted}" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0"/>
+<Button x:Name="DeleteRecentRecordButton" Grid.Column="1" Content="删除记录" Style="{StaticResource LibraryRecordDelete}" Click="DeleteRecent" AutomationProperties.Name="{Binding Title, StringFormat='删除记录 {0}'}" IsEnabled="{Binding CanStartAction, RelativeSource={RelativeSource AncestorType=Window}}"/>
+</Grid>
+</Grid></Border>
+</DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+<TextBlock x:Name="RecentEmpty" Text="还没有记录。提取完成后会自动加入，也可以添加已有结果。" Style="{StaticResource MutedText}" FontSize="15" Margin="0,35,0,0" HorizontalAlignment="Center"/>
+</StackPanel></ScrollViewer>
+<Grid x:Name="ResultsView" Visibility="Collapsed"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock x:Name="ProjectTitle" FontSize="25" FontWeight="SemiBold"/><TextBlock x:Name="ProjectSubtitle" Style="{StaticResource MutedText}" Margin="0,5,0,0"/><WrapPanel Margin="0,5,0,0"><Button x:Name="ResultsCoExtract" Content="AI 共解" Click="ShowCoExtractFromResults" IsEnabled="{Binding CanStartAction}" Padding="8,3"/><TextBlock x:Name="ResultsCoSource" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap"/></WrapPanel><Button x:Name="RecheckButton" Content="复查并补提" Click="RecheckProject" Visibility="Collapsed" HorizontalAlignment="Left" Padding="10,4" Margin="0,6,0,0"/><TextBlock x:Name="CoverageLabel" Style="{StaticResource MutedText}" FontSize="11" Margin="0,7,14,0"/></StackPanel><StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top"><Button x:Name="ParseTextButton" Content="解析文案与配音" Click="ParseCurrentText" IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="ConvertPgdButton" Content="PGD 转 PNG" Click="ConvertCurrentPgd" IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="PgdCancelButton" Content="暂停转换" Click="CancelTask" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="OrganizedFolderButton" Content="整理到分类文件夹" Click="BrowseOrganized" Margin="0,0,8,0"/><Button Content="返回资源库" Click="ShowLibrary" Margin="0,0,8,0" IsEnabled="{Binding CanStartAction}"/><Button Content="打开结果目录" Click="OpenProjectFolder"/></StackPanel></Grid>
+<UniformGrid Grid.Row="1" Columns="3" Margin="0,12,0,12"><Border Style="{StaticResource Card}" Margin="0,0,10,0" Padding="12,10"><StackPanel><TextBlock Text="图像资源" Foreground="{StaticResource Muted}" FontSize="11"/><TextBlock x:Name="ImageStat" FontSize="22" FontWeight="SemiBold" Margin="0,2,0,0"/></StackPanel></Border><Border Style="{StaticResource Card}" Margin="0,0,10,0" Padding="12,10"><StackPanel><TextBlock Text="音频资源" Foreground="{StaticResource Muted}" FontSize="11"/><WrapPanel><TextBlock x:Name="AudioStat" FontSize="22" FontWeight="SemiBold" Margin="0,2,0,0"/><Button x:Name="SceneAudioButton" Content="定位场景音频索引" Click="RevealSceneAudio" Visibility="Collapsed" Padding="7,3" Margin="10,2,0,0" VerticalAlignment="Center"/></WrapPanel></StackPanel></Border><Border Style="{StaticResource Card}" Padding="12,10"><StackPanel><TextBlock Text="剧情文案 / 已关联语音" Foreground="{StaticResource Muted}" FontSize="11"/><TextBlock x:Name="TextStat" FontSize="19" FontWeight="SemiBold" Margin="0,4,0,0"/></StackPanel></Border></UniformGrid>
+<Grid Grid.Row="2" Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="220"/></Grid.ColumnDefinitions><WrapPanel Orientation="Horizontal"><Button Content="全部" Tag="all" Click="FilterClick" Margin="0,0,5,0"/><Button Content="图片" Tag="image" Click="FilterClick" Margin="0,0,5,0"/><Button Content="音频" Tag="audio" Click="FilterClick" Margin="0,0,5,0"/><Button x:Name="StoryFilterButton" Content="文案" Tag="story" Click="FilterClick" Margin="0,0,5,0"/><Button x:Name="PatchFilterButton" Content="汉化版文本" Tag="patch-text" Click="FilterClick" Visibility="Collapsed" Margin="0,0,5,0"/><Button x:Name="MetaFilterButton" Content="Meta" Tag="meta" Click="FilterClick" Visibility="Collapsed" Margin="0,0,5,0"/><Button x:Name="DynamicPortraitFilterButton" Content="动态立绘" Tag="group:动态立绘模型" Click="FilterClick" Visibility="Collapsed" Margin="0,0,5,0"/><Button Content="待支持" Tag="pending" Click="FilterClick"/><ComboBox x:Name="CategoryPicker" Width="124" ToolTip="按资源类别筛选" AutomationProperties.Name="资源类别" Margin="6,0,0,0" SelectionChanged="CategorySelected"/><Button x:Name="AuxBatchButton" Content="批量翻译" Click="ToggleAuxiliaryBatch" Visibility="Collapsed" Margin="8,0,5,0"/><Button x:Name="ResultsTranslationSettingsButton" Content="翻译设置" Click="ShowTranslationSettings" Visibility="Collapsed" Margin="0,0,5,0"/></WrapPanel><TextBox x:Name="SearchBox" Grid.Column="1" TextChanged="SearchChanged" ToolTip="搜索文件名、类别、角色或原文" AutomationProperties.Name="搜索资源" Padding="10,8"/></Grid>
+<Grid Grid.Row="3"><Grid.ColumnDefinitions><ColumnDefinition Width="0.95*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1.2*"/></Grid.ColumnDefinitions>
+<Border Style="{StaticResource Card}" Padding="8"><Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+<WrapPanel>
+    <ComboBox x:Name="RoutePicker" Visibility="Collapsed" Margin="0,0,8,6" MinWidth="110" ToolTip="按脚本路线筛选" AutomationProperties.Name="按脚本路线筛选" SelectionChanged="SpeakerChanged"/>
+    <ComboBox x:Name="SpeakerPicker" Visibility="Collapsed" HorizontalAlignment="Left" MinWidth="150" MaxWidth="240" Margin="0,0,8,6" AutomationProperties.Name="按说话人筛选" ToolTip="按说话人筛选，保留脚本顺序" SelectionChanged="SpeakerChanged"/>
+    <ComboBox x:Name="TranslationLanguagePicker" Visibility="Collapsed" MinWidth="115" Margin="0,0,8,6" DisplayMemberPath="Name" AutomationProperties.Name="按译文版本筛选" ToolTip="按译文版本筛选" SelectionChanged="SpeakerChanged"/>
+    <CheckBox x:Name="SuggestionOnlyBox" Visibility="Collapsed" VerticalAlignment="Center" Margin="10,0,0,6" Content="仅看候选原句" Click="SuggestionFilterClick"/>
+</WrapPanel>
+<ListBox Grid.Row="1" x:Name="AssetList" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Item" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="True" SelectionChanged="AssetSelected"><ListBox.ItemTemplate><DataTemplate><StackPanel><DockPanel><TextBlock Text="{Binding BrowseCategory}" Foreground="#2C69D7" FontSize="10"/><TextBlock Text="{Binding DisplaySize}" Foreground="{StaticResource Muted}" FontSize="10" HorizontalAlignment="Right"/></DockPanel><TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" Margin="0,5,0,4"/><TextBlock Text="{Binding State}" Foreground="{StaticResource Muted}" FontSize="10"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
+<ListBox Grid.Row="1" x:Name="StoryList" SelectionChanged="StorySelected" SelectionMode="Single" Visibility="Collapsed" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Item" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="True"
+         PreviewMouseLeftButtonDown="StoryListPreviewMouseLeftButtonDown" PreviewKeyDown="StoryListPreviewKeyDown"
+         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ItemTemplate="{StaticResource StoryRow}"/>
+</Grid></Border>
+<Border Grid.Column="2" Style="{StaticResource Card}" Padding="16">
+<ScrollViewer x:Name="PreviewScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+<Grid MinHeight="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
+<Grid x:Name="SinglePreviewHost">
+<Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*" MinHeight="120"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/>
+</Grid.RowDefinitions>
+<StackPanel>
+    <TextBlock x:Name="PreviewTitle" Text="选择一个资源" FontSize="17" FontWeight="SemiBold"/>
+    <TextBlock x:Name="PreviewMeta" Style="{StaticResource MutedText}" FontSize="11" Margin="0,4,0,10"/>
+</StackPanel>
+<Grid Grid.Row="1" x:Name="PreviewContentGrid">
+    <Grid.RowDefinitions>
+        <RowDefinition Height="*" MinHeight="76"/>
+        <RowDefinition x:Name="AuxTranslationRow" Height="0" MinHeight="0"/>
+    </Grid.RowDefinitions>
+    <Grid>
+        <Border x:Name="ImageFrame" Background="{StaticResource Checker}" CornerRadius="10" Visibility="Collapsed"
+                MaxHeight="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
+            <Image x:Name="PreviewImage" Stretch="Uniform" Margin="10"/>
+        </Border>
+        <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="OriginalTextColumn" Width="0"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <TextBox x:Name="OriginalTextPreview" AutomationProperties.Name="对照原文" Margin="0,0,6,0" VerticalContentAlignment="Top"
+                     MinHeight="72" MaxHeight="320" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="#F8FAFE" FontSize="15" Padding="14" Visibility="Collapsed"/>
+            <TextBox Grid.Column="1" x:Name="TextPreview" VerticalContentAlignment="Top" MinHeight="72" MaxHeight="320" IsReadOnly="True" TextWrapping="Wrap"
+                     VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="#F8FAFE" FontSize="15" Padding="14" Visibility="Collapsed"/>
+        </Grid>
+        <StackPanel x:Name="EmptyPreview" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="320">
+            <TextBlock Text="◇" FontSize="54" Foreground="#ADC8F5" HorizontalAlignment="Center"/>
+            <TextBlock x:Name="PreviewHint" Text="选择图片、音频或台词，查看内容与来源。" Style="{StaticResource MutedText}" TextAlignment="Center" Margin="0,14,0,0"/>
+        </StackPanel>
+    </Grid>
+    <Border Grid.Row="1" x:Name="AuxTranslationArea" Visibility="Collapsed" Margin="0,8,0,0" Background="#EDF4FC" CornerRadius="6">
+        <Grid Margin="10,6,10,8">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <TextBlock x:Name="AuxTranslationTitle" FontSize="12" FontWeight="SemiBold" Margin="5,0,5,4" TextTrimming="CharacterEllipsis"/>
+            <TextBox Grid.Row="1" x:Name="AuxTranslationPreview" AutomationProperties.Name="辅助译文" VerticalContentAlignment="Top"
+                     MinHeight="68" MaxHeight="300" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="#F8FAFE" FontSize="15" Padding="10"/>
+        </Grid>
+    </Border>
+</Grid>
+<StackPanel Grid.Row="2" x:Name="AuxTranslationToolbar" Visibility="Collapsed" Margin="0,10,0,0">
+    <WrapPanel>
+        <Button x:Name="AuxTranslateButton" Content="翻译本句" Click="TranslateAuxiliaryLine" Padding="10,5" Margin="0,0,6,4"/>
+        <Button x:Name="AuxClearButton" Content="清除译文" Click="ClearAuxiliaryLine" Visibility="Collapsed" Padding="10,5" Margin="0,0,6,4"/>
+        <ComboBox x:Name="AuxTargetLanguagePicker" DisplayMemberPath="Name" SelectedValuePath="Code"
+                  MinWidth="96" Margin="0,0,6,4" ToolTip="辅助翻译目标语种" AutomationProperties.Name="辅助翻译目标语种"
+                  SelectionChanged="AuxiliaryTargetChanged"/>
+    </WrapPanel>
+    <TextBlock x:Name="AuxTranslationStatus" Visibility="Collapsed" Style="{StaticResource MutedText}" TextWrapping="Wrap"
+               FontSize="11" Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"/>
+</StackPanel>
+<StackPanel Grid.Row="3" Margin="0,10,0,0"><ComboBox x:Name="VoiceBox" SelectionChanged="VoiceChanged" Visibility="Collapsed" Margin="0,0,0,8"><ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Converter={StaticResource FileName}}"/></DataTemplate></ComboBox.ItemTemplate></ComboBox><StackPanel Orientation="Horizontal"><Button x:Name="PlayButton" Content="▶  试听原语音" Style="{StaticResource Primary}" Click="PlaySelected" IsEnabled="False" Margin="0,0,8,0"/><Button x:Name="StopButton" Content="停止" Click="StopAudio" Margin="0,0,8,0"/><Button x:Name="BrowseVideoButton" Content="查看视频" Click="ShowSelectedVideo" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="RevealButton" Content="文件位置" Click="RevealSelected" IsEnabled="False"/></StackPanel><TextBlock x:Name="AudioStatus" Style="{StaticResource MutedText}" FontSize="10" Margin="0,6,0,0"/></StackPanel>
+<Expander Grid.Row="4" Header="支持范围与导出" Margin="0,10,0,0"><StackPanel><TextBlock x:Name="ImageConversionLabel" Style="{StaticResource MutedText}" FontSize="11"/><TextBlock x:Name="ProjectNotes" Style="{StaticResource MutedText}" FontSize="11" MaxHeight="100"/><CheckBox x:Name="ExportIncludeAuxBox" Content="导出台词时附带辅助译文" Checked="ExportAuxiliaryOptionChanged" Unchecked="ExportAuxiliaryOptionChanged" Margin="0,8,0,0" ToolTip="勾选后，导出台词文本时会附带当前目标语种下已保存的右侧辅助译文（默认不勾选，不影响官方译文和项目文件）"/><StackPanel Orientation="Horizontal" Margin="0,8,0,0"><Button x:Name="OrganizeAgain" Content="重新整理文件" Click="Reorganize" Padding="12,7" Margin="0,0,8,0"/><Button x:Name="ExportDialogueButton" Content="导出台词" Click="ExportDialogue" Padding="12,7" Margin="0,0,8,0"/><Button Content="导出翻译模板" Click="ExportTranslationTemplate" IsEnabled="{Binding CanStartAction}" Padding="12,7"/></StackPanel></StackPanel></Expander>
+</Grid>
+<StackPanel x:Name="BatchTranslationPanel" Visibility="Collapsed">
+    <DockPanel Margin="0,0,0,6">
+        <Button x:Name="AuxBatchCloseButton" DockPanel.Dock="Right" Content="退出批量翻译" Click="CloseAuxiliaryBatch" Padding="10,5"/>
+        <TextBlock Text="批量翻译" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+    </DockPanel>
+    <TextBlock Text="在左侧列表点击条目整行或勾选框即可选取，也可直接选择范围开始批量翻译；完成后点击「退出批量翻译」返回单句详情查看译文。" Style="{StaticResource MutedText}" FontSize="12" Margin="0,0,0,12"/>
+    <Border Background="#F4F8FE" CornerRadius="10" Padding="14" Margin="0,0,0,12">
+        <StackPanel>
+            <TextBlock Text="当前选择情况" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,6"/>
+            <TextBlock x:Name="AuxBatchSelectionSummary" Style="{StaticResource MutedText}" FontSize="12" Margin="0,0,0,10"/>
+            <WrapPanel>
+                <Button x:Name="AuxBatchCheckAllButton" Content="全选当前列表" Click="CheckAllFilteredAuxiliary" Padding="10,5" Margin="0,0,8,6"/>
+                <Button x:Name="AuxBatchCheckUntranslatedButton" Content="仅勾未译" Click="CheckUntranslatedFilteredAuxiliary" Padding="10,5" Margin="0,0,8,6"/>
+                <Button x:Name="AuxBatchClearChecksButton" Content="清空勾选" Click="ClearCheckedAuxiliary" Padding="10,5" Margin="0,0,0,6"/>
+            </WrapPanel>
+        </StackPanel>
+    </Border>
+    <Border Background="#EDF3FA" CornerRadius="10" Padding="14" Margin="0,0,0,12">
+        <StackPanel>
+            <TextBlock Text="翻译范围与策略" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8"/>
+            <WrapPanel Margin="0,0,0,8">
+                <ComboBox x:Name="AuxBatchScopePicker" MinWidth="172" Margin="0,0,8,6" SelectionChanged="AuxiliaryScopeChanged" AutomationProperties.Name="批量翻译范围"/>
+                <ComboBox x:Name="AuxBatchTargetLanguagePicker" DisplayMemberPath="Name" SelectedValuePath="Code"
+                          MinWidth="104" Margin="0,0,8,6" ToolTip="批量翻译目标语种" AutomationProperties.Name="批量翻译目标语种"
+                          SelectionChanged="AuxiliaryTargetChanged"/>
+                <ComboBox x:Name="AuxBatchPolicyPicker" MinWidth="116" Margin="0,0,0,6" AutomationProperties.Name="批量翻译策略">
+                    <ComboBoxItem Content="跳过已翻译"/>
+                    <ComboBoxItem Content="覆盖重翻"/>
+                </ComboBox>
+            </WrapPanel>
+            <WrapPanel Margin="0,2,0,8">
+                <Button x:Name="AuxBatchStartButton" Style="{StaticResource Primary}" Content="开始批量翻译" Click="StartAuxiliaryBatch" Padding="12,6" Margin="0,0,8,6"/>
+                <Button x:Name="AuxBatchPauseButton" Content="暂停" Click="PauseAuxiliaryBatch" Padding="10,6" Margin="0,0,8,6"/>
+                <Button x:Name="AuxBatchStopButton" Content="停止" Click="StopAuxiliaryBatch" Padding="10,6" Margin="0,0,8,6"/>
+                <Button x:Name="AuxBatchRetryButton" Content="重试失败" Click="RetryAuxiliaryBatch" Padding="10,6" Margin="0,0,0,6"/>
+            </WrapPanel>
+            <ProgressBar x:Name="AuxBatchProgress" Height="6" Margin="0,2,0,6" Minimum="0" Maximum="1"/>
+            <TextBlock x:Name="AuxBatchProgressText" Style="{StaticResource MutedText}" TextWrapping="Wrap" FontSize="12"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="AuxBatchStatusText" Visibility="Collapsed" Style="{StaticResource MutedText}" TextWrapping="Wrap"
+                       FontSize="12" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+    </Border>
+</StackPanel>
+</Grid>
+</ScrollViewer>
+</Border></Grid>
+</Grid>
+<Grid x:Name="VideosView" Visibility="Collapsed">
+<Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+<StackPanel Margin="0,0,0,18"><TextBlock Text="视频" FontSize="28" FontWeight="SemiBold"/><TextBlock x:Name="VideoSummary" Style="{StaticResource MutedText}" Margin="0,6,0,0"/></StackPanel>
+<Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1.15*"/></Grid.ColumnDefinitions>
+<Border Style="{StaticResource Card}" Padding="8"><ListBox x:Name="VideoList" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Item" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="True" SelectionChanged="VideoSelected" AutomationProperties.Name="项目视频">
+<ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="{Binding Package}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,3,0,0"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox></Border>
+<Border Grid.Column="2" Style="{StaticResource Card}"><Grid>
+<Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+<StackPanel><TextBlock x:Name="VideoTitle" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
+<TextBlock x:Name="VideoMessage" Style="{StaticResource MutedText}" Margin="0,10,0,14" TextWrapping="Wrap"/></StackPanel>
+<Border x:Name="VideoFrame" Grid.Row="1" Background="#101A2D" Visibility="Collapsed" Margin="0,0,0,12">
+<MediaElement x:Name="VideoSurface" LoadedBehavior="Manual" UnloadedBehavior="Close" Stretch="Uniform" MediaFailed="VideoFailed" MediaEnded="VideoEnded" AutomationProperties.Name="MP4 视频预览"/></Border>
+<WrapPanel Grid.Row="2"><Button x:Name="VideoPlayButton" Style="{StaticResource Primary}" Content="播放 MP4" Click="PlayVideo" Margin="0,0,8,8" IsEnabled="False"/>
+<Button x:Name="VideoStopButton" Content="停止" Click="StopVideo" Margin="0,0,8,8" IsEnabled="False"/>
+<Button x:Name="VideoExternalButton" Content="系统播放器" Click="OpenVideoExternally" Margin="0,0,8,8" IsEnabled="False"/>
+<Button x:Name="VideoSaveButton" Content="另存 MP4" Click="SaveVideo" Margin="0,0,8,8" IsEnabled="False"/>
+<Button x:Name="VideoRevealButton" Content="原文件位置" Click="RevealVideo" Margin="0,0,0,8" IsEnabled="False"/></WrapPanel>
+</Grid></Border></Grid></Grid>
+<Grid x:Name="ComposerView" Visibility="Collapsed">
+    <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="5*" MinWidth="344" MaxWidth="434"/>
+        <ColumnDefinition Width="16"/>
+        <ColumnDefinition Width="7*"/>
+    </Grid.ColumnDefinitions>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,6,0">
+            <TextBlock x:Name="ComposerProjectTitle" Text="立绘工作台" FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock x:Name="CompositionSummary" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,5,0,12"/>
+            <Border Style="{StaticResource Card}" Padding="14" Margin="0,0,0,10">
+                <StackPanel>
+                    <TextBlock Text="图层来源" FontWeight="SemiBold" Margin="0,0,0,7"/>
+                    <ComboBox x:Name="PortraitSetPicker" DisplayMemberPath="DisplayName" SelectionChanged="PortraitSetChanged"
+                              DropDownOpened="PortraitSetPickerOpened" PreviewMouseDown="PortraitSetPickerMouseDown"
+                              AutomationProperties.Name="立绘图层来源" Style="{StaticResource RecyclingLayerPicker}"/>
+                    <DockPanel Margin="0,7,0,0">
+                        <Button x:Name="PortraitOpenTableButton" DockPanel.Dock="Right" Content="打开外部坐标表…" Click="OpenExternalPortraitTable"
+                                Padding="9,4" Margin="8,0,0,0" IsEnabled="{Binding CanStartAction}"/>
+                        <ComboBox x:Name="PortraitEncodingPicker" SelectedIndex="0" SelectionChanged="PortraitEncodingChanged" IsEnabled="False"
+                                  AutomationProperties.Name="坐标表编码">
+                            <ComboBoxItem Content="自动检测编码"/>
+                            <ComboBoxItem Content="Shift-JIS"/>
+                            <ComboBoxItem Content="UTF-8"/>
+                            <ComboBoxItem Content="UTF-16 LE"/>
+                        </ComboBox>
+                    </DockPanel>
+                    <TextBlock x:Name="PortraitSourceStatus" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,7,0,0"/>
+                    <StackPanel x:Name="PortraitPresetPanel" Visibility="Collapsed" Margin="0,7,0,0">
+                        <DockPanel Margin="0,0,0,5">
+                            <Label Content="服装 / 姿势" Target="{Binding ElementName=PortraitDressPicker}" Padding="0,5,7,0"/>
+                            <ComboBox x:Name="PortraitDressPicker" DisplayMemberPath="Label" SelectionChanged="PortraitPresetChanged"
+                                      Style="{StaticResource RecyclingLayerPicker}"/>
+                        </DockPanel>
+                        <DockPanel>
+                            <Label Content="表情预设" Target="{Binding ElementName=PortraitFacePicker}" Padding="0,5,7,0"/>
+                            <ComboBox x:Name="PortraitFacePicker" DisplayMemberPath="Label" SelectionChanged="PortraitPresetChanged"
+                                      Style="{StaticResource RecyclingLayerPicker}"/>
+                        </DockPanel>
+                    </StackPanel>
+                    <WrapPanel Margin="0,7,0,0">
+                        <Button x:Name="PortraitAutoComposeButton" Visibility="Collapsed" Content="一键拼合默认立绘"
+                                Click="PortraitAutoComposeClicked" Padding="9,4" Margin="0,0,7,0"/>
+                        <Button x:Name="PortraitBatchButton" Content="批量拼接…" Click="OpenPortraitBatch" Padding="9,4"
+                                AutomationProperties.AutomationId="PortraitBatchButton" IsEnabled="False"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Padding="14" Margin="0,0,0,10">
+                <StackPanel>
+                    <TextBlock Text="候选图层" FontWeight="SemiBold" Margin="0,0,0,7"/>
+                    <ComboBox x:Name="PortraitGroupPicker" DisplayMemberPath="Name" SelectionChanged="PortraitGroupChanged"
+                              AutomationProperties.Name="图层分组" Margin="0,0,0,7" Visibility="Collapsed"/>
+                    <StackPanel x:Name="PortraitFreeFilters">
+                        <CheckBox x:Name="ShowAllLayersBox" Content="显示项目全部已解码图片" Margin="0,0,0,7"
+                                  Checked="CompositionLayerFilterChanged" Unchecked="CompositionLayerFilterChanged"/>
+                        <ComboBox x:Name="PortraitFreeGroupPicker" DisplayMemberPath="Name" SelectionChanged="PortraitGroupChanged"
+                                  AutomationProperties.Name="自由图层分组" Margin="0,0,0,7" Style="{StaticResource RecyclingLayerPicker}"/>
+                    </StackPanel>
+                    <DockPanel Margin="0,0,0,7">
+                        <Label Content="搜索图层" Target="{Binding ElementName=PortraitFreeSearchBox}" Padding="0,5,7,0"/>
+                        <TextBox x:Name="PortraitFreeSearchBox" TextChanged="PortraitFreeSearchChanged" ToolTip="按名称、分组、图层 ID 或文件名筛选"/>
+                    </DockPanel>
+                    <ListBox x:Name="PortraitCandidateList" MinHeight="96" MaxHeight="220" SelectionChanged="PortraitCandidateSelected"
+                             MouseDoubleClick="PortraitCandidateDoubleClick" ScrollViewer.CanContentScroll="True"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <EventSetter Event="MouseEnter" Handler="PortraitCandidateEntered"/>
+                                <EventSetter Event="MouseLeave" Handler="PortraitCandidateLeft"/>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel Margin="1,3">
+                                    <Border Width="52" Height="52" Background="{StaticResource Checker}" CornerRadius="3" Margin="0,0,8,0">
+                                        <Image Source="{Binding ImagePath, Converter={StaticResource Thumb}}" Stretch="Uniform"/>
+                                    </Border>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding FileName}"/>
+                                        <TextBlock Text="{Binding GroupName}" FontSize="11" Style="{StaticResource MutedText}"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding GroupName}"/>
+                                        <TextBlock Text="{Binding Detail}" FontSize="11" Style="{StaticResource MutedText}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <Button x:Name="PortraitAddButton" Content="添加图层" HorizontalAlignment="Left" Margin="0,7,0,0"
+                            Padding="10,4" Click="PortraitAddClicked" IsEnabled="False"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Padding="14" Margin="0,0,0,10">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,7">
+                        <CheckBox x:Name="PortraitAutoSortBox" DockPanel.Dock="Right" Content="按不透明面积排序"
+                                  Checked="PortraitAutoSortChanged" Unchecked="PortraitAutoSortChanged"/>
+                        <TextBlock Text="当前图层栈" FontWeight="SemiBold"/>
+                    </DockPanel>
+                    <TextBlock Text="从底层到顶层" Style="{StaticResource MutedText}" FontSize="11" Margin="0,0,0,4"/>
+                    <ListBox x:Name="PortraitStackList" MinHeight="75" MaxHeight="128" SelectionChanged="PortraitStackSelectionChanged"
+                             DisplayMemberPath="Name" PreviewKeyDown="PortraitStackKeyDown"
+                             AutomationProperties.Name="图层栈，按列表从底层到顶层绘制"/>
+                    <WrapPanel Margin="0,6,0,0">
+                        <Button x:Name="PortraitMoveUpButton" Content="上移" Padding="8,3" Margin="0,0,5,4" Click="PortraitMoveUp"/>
+                        <Button x:Name="PortraitMoveDownButton" Content="下移" Padding="8,3" Margin="0,0,5,4" Click="PortraitMoveDown"/>
+                        <Button x:Name="PortraitRemoveButton" Content="移除" Padding="8,3" Margin="0,0,5,4" Click="PortraitRemoveClicked"/>
+                        <Button x:Name="PortraitClearButton" Content="清空" Padding="8,3" Margin="0,0,0,4" Click="PortraitClearClicked"/>
+                    </WrapPanel>
+                    <Grid x:Name="PortraitLayerEditor" Margin="0,7,0,0" IsEnabled="False">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Label Content="X" Target="{Binding ElementName=PortraitXBox}" Padding="0,5,6,0"/>
+                        <TextBox x:Name="PortraitXBox" Grid.Column="1" TextChanged="PortraitLayerValueChanged"/>
+                        <Label Content="Y" Grid.Column="3" Target="{Binding ElementName=PortraitYBox}" Padding="0,5,6,0"/>
+                        <TextBox x:Name="PortraitYBox" Grid.Column="4" TextChanged="PortraitLayerValueChanged"/>
+                        <DockPanel Grid.Row="1" Grid.ColumnSpan="5" Margin="0,6,0,0">
+                            <Label Content="不透明度" Target="{Binding ElementName=PortraitOpacityBox}" Padding="0,5,6,0"/>
+                            <TextBox x:Name="PortraitOpacityBox" Width="46" Margin="0,0,7,0" TextChanged="PortraitLayerValueChanged"/>
+                            <Slider x:Name="PortraitOpacitySlider" Minimum="0" Maximum="255" SmallChange="1" LargeChange="16"
+                                    VerticalAlignment="Center" ValueChanged="PortraitOpacityChanged" AutomationProperties.Name="图层不透明度"/>
+                        </DockPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Padding="14" Margin="0,0,0,10">
+                <StackPanel>
+                    <Label Content="输出文件名" Target="{Binding ElementName=PortraitNameBox}" FontWeight="SemiBold" Padding="0,0,0,6"/>
+                    <TextBox x:Name="PortraitNameBox" TextChanged="PortraitNameChanged"/>
+                    <WrapPanel Margin="0,7,0,0">
+                        <Button x:Name="PortraitExportButton" Content="另存为 PNG…" Click="PortraitExportClicked" Padding="9,4" Margin="0,0,6,4"/>
+                        <Button x:Name="PortraitSaveProjectButton" Content="保存到项目合成立绘" Click="PortraitSaveClicked"
+                                Style="{StaticResource Primary}" Padding="9,4" Margin="0,0,0,4"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="PortraitSaveHint" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Padding="12">
+                <Expander Header="已保存配方与双层快速合成">
+                    <StackPanel Margin="0,7,0,0">
+                        <StackPanel x:Name="ManualLayersPanel" IsEnabled="False">
+                            <DockPanel Margin="0,0,0,7">
+                                <Label Content="搜索双层图像" Target="{Binding ElementName=LegacyLayerSearchBox}" Padding="0,5,7,0"/>
+                                <TextBox x:Name="LegacyLayerSearchBox" TextChanged="LegacyLayerSearchChanged" ToolTip="按名称或项目内路径筛选，保留已选图层"/>
+                            </DockPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <Label Content="本游戏基底" Target="{Binding ElementName=BaseLayerBox}" Padding="0,0,0,5"/>
+                                    <ComboBox x:Name="BaseLayerBox" Style="{StaticResource RecyclingLayerPicker}" TextSearch.TextPath="DisplayName"
+                                              ItemTemplate="{StaticResource LegacyLayerItem}" HorizontalContentAlignment="Stretch"
+                                              ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="CompositionLayerChanged"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <Label Content="本游戏上层" Target="{Binding ElementName=OverlayLayerBox}" Padding="0,0,0,5"/>
+                                    <ComboBox x:Name="OverlayLayerBox" Style="{StaticResource RecyclingLayerPicker}" TextSearch.TextPath="DisplayName"
+                                              ItemTemplate="{StaticResource LegacyLayerItem}" HorizontalContentAlignment="Stretch"
+                                              ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="CompositionLayerChanged"/>
+                                </StackPanel>
+                            </Grid>
+                            <WrapPanel Margin="0,8,0,0">
+                                <TextBlock Text="名称" VerticalAlignment="Center" Margin="0,0,5,6"/><TextBox x:Name="ComposeNameBox" Text="立绘组合_1" Width="117" Margin="0,0,8,6"/>
+                                <TextBlock Text="X" VerticalAlignment="Center" Margin="0,0,5,6"/><TextBox x:Name="OffsetXBox" Text="0" TextChanged="CompositionOffsetChanged" Width="42" Margin="0,0,8,6"/>
+                                <TextBlock Text="Y" VerticalAlignment="Center" Margin="0,0,5,6"/><TextBox x:Name="OffsetYBox" Text="0" TextChanged="CompositionOffsetChanged" Width="42" Margin="0,0,0,6"/>
+                            </WrapPanel>
+                            <Button x:Name="ComposeSaveButton" Content="保存双层配方并生成" Click="ComposeSave" HorizontalAlignment="Left" IsEnabled="False" Margin="0,1,0,6"/>
+                        </StackPanel>
+                        <Button x:Name="ComposeBatchButton" Content="重新生成已保存配方" Click="ComposeBatch" HorizontalAlignment="Left" IsEnabled="False" Margin="0,0,0,7"/>
+                        <ListBox x:Name="CompositionResults" DisplayMemberPath="Name" SelectionChanged="CompositionOutputSelected" MaxHeight="120"/>
+                    </StackPanel>
+                </Expander>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="15">
+        <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <DockPanel Margin="0,0,0,12">
+                <Button x:Name="PortraitViewLargeButton" DockPanel.Dock="Right" Content="查看大图" Click="OpenPortraitLightbox"
+                        IsEnabled="False" VerticalAlignment="Top" Margin="10,0,0,0"/>
+                <StackPanel>
+                    <TextBlock x:Name="ComposeInfo" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="PortraitCanvasMeta" Style="{StaticResource MutedText}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="PortraitHoverHint" Foreground="#205BCB" TextWrapping="Wrap"/>
+                </StackPanel>
+            </DockPanel>
+            <Border Grid.Row="1" Background="{StaticResource Checker}" CornerRadius="10" ClipToBounds="True">
+                <Image x:Name="ComposeImage" Stretch="Uniform" Margin="12" Cursor="Hand" MouseLeftButtonUp="OpenPortraitLightboxFromImage"/>
+            </Border>
+        </Grid>
+    </Border>
+</Grid>
+<ScrollViewer x:Name="CoExtractView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+<StackPanel>
+<TextBlock Text="AI 共解" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,4"/>
+<TextBlock Text="这年头ai都变成解包主力了............" Style="{StaticResource MutedText}" FontSize="12" Margin="0,0,0,16"/>
+<Border Style="{StaticResource Card}" Margin="0,0,0,14"><StackPanel>
+<TextBlock Text="外部 Agent 接入" FontSize="18" FontWeight="SemiBold"/>
+<TextBlock x:Name="CoExtractReadiness" Style="{StaticResource MutedText}" Margin="0,10,0,10" TextWrapping="Wrap"/>
+<WrapPanel>
+<Button Content="复制 Skill 路径" Click="CopySkillPath" Margin="0,0,8,4"/>
+<Button x:Name="CoExtractOpenSkill" Content="打开 Skill 目录" Click="OpenSkillDirectory" Margin="0,0,8,4"/>
+<Button Content="复制 MCP 配置 JSON" Click="CopyMcpConfiguration" Margin="0,0,8,4"/>
+<Button Content="复制 Agent 协作指引" Click="CopyAgentGuide" Margin="0,0,8,4"/>
+</WrapPanel></StackPanel></Border>
+<Border Style="{StaticResource Card}" Margin="0,0,0,14"><StackPanel>
+<TextBlock Text="当前共解目标" FontSize="18" FontWeight="SemiBold"/>
+<WrapPanel x:Name="CoExtractTargetRow" Visibility="Collapsed" Margin="0,10,0,2">
+<TextBlock Text="切换目标：" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+<ComboBox x:Name="CoExtractTargetPicker" MinWidth="280" DisplayMemberPath="Label" SelectionChanged="CoTargetSelected" AutomationProperties.Name="切换共解目标"/>
+</WrapPanel>
+<TextBlock x:Name="CoExtractSource" FontWeight="SemiBold" Foreground="#255BB2" Margin="0,10,0,4" TextWrapping="Wrap"/>
+<TextBlock x:Name="CoExtractDiagnosis" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,12"/>
+<WrapPanel>
+<Button x:Name="CoExtractCopyBrief" Content="复制项目缺口简报" Click="CopyProjectBrief" Margin="0,0,8,4"/>
+<Button x:Name="CoExtractRefresh" Content="刷新当前项目" Click="RefreshCoProject" Margin="0,0,8,4"/>
+</WrapPanel>
+<TextBlock Text="AI 补丁历史" FontWeight="SemiBold" Margin="0,16,0,6"/>
+<TextBlock x:Name="CoExtractHistoryEmpty" Text="暂无补丁记录" Style="{StaticResource MutedText}"/>
+<ListBox x:Name="CoExtractHistory" MaxHeight="195" SelectedValuePath="SnapshotId" SelectionChanged="CoPatchSelected"
+         ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="AI 补丁快照">
+<ListBox.ItemTemplate><DataTemplate><StackPanel Margin="4">
+<WrapPanel><TextBlock Text="{Binding Id}" FontWeight="SemiBold"/><TextBlock Text="{Binding AppliedUtc, StringFormat={}{0:yyyy-MM-dd HH:mm:ss zzz}}" Margin="12,0,0,0"/></WrapPanel>
+<TextBlock TextWrapping="Wrap"><Run Text="{Binding Provenance.Agent, Mode=OneWay}"/> <Run Text="{Binding Provenance.Tool, Mode=OneWay}"/> <Run Text="{Binding Provenance.Note, Mode=OneWay}"/></TextBlock>
+<WrapPanel><TextBlock Text="{Binding AddedAssets, StringFormat=新增资源 {0}}" Margin="0,0,12,0"/><TextBlock Text="{Binding UpdatedAssets, StringFormat=更新资源 {0}}" Margin="0,0,12,0"/><TextBlock Text="{Binding AddedDialogue, StringFormat=新增台词 {0}}" Margin="0,0,12,0"/><TextBlock Text="{Binding UpdatedDialogue, StringFormat=更新台词 {0}}"/></WrapPanel>
+</StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
+<Button x:Name="CoExtractRollback" Content="回滚此补丁" Click="RollbackCoPatch" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+</StackPanel></Border>
+<local:OrganizeRulesEditor x:Name="CoExtractRules"/>
+</StackPanel></ScrollViewer>
+<Grid x:Name="SettingsView" Visibility="Collapsed">
+    <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <Border Style="{StaticResource Card}" Padding="8" Margin="0,0,0,16">
+        <WrapPanel>
+            <Button x:Name="NavTranslationSettings" Content="译  翻译设置" Style="{StaticResource SettingsTab}" Click="ShowTranslationSettings" IsEnabled="{Binding CanStartAction}"/>
+            <Button x:Name="NavHelp" Content="i  使用说明" Style="{StaticResource SettingsTab}" Click="ShowHelp" IsEnabled="{Binding CanStartAction}"/>
+            <Button x:Name="NavUpdate" Content="↻  软件更新" Style="{StaticResource SettingsTab}" Click="ShowUpdate" IsEnabled="{Binding CanStartAction}"/>
+        </WrapPanel>
+    </Border>
+    <Grid Grid.Row="1">
+        <Grid x:Name="TranslationSettingsScreen" Visibility="Collapsed">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <Button x:Name="BackToTranslationResults" Content="返回结果" Click="ReturnToTranslationResults" HorizontalAlignment="Left"
+                    Padding="10,5" Margin="0,0,0,10" Visibility="Collapsed"/>
+            <local:TranslationSettingsPage Grid.Row="1" x:Name="TranslationSettingsView"/>
+        </Grid>
+        <ScrollViewer x:Name="HelpView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock Text="使用说明" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,20"/>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="从文件夹到资源" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                        <TextBlock x:Name="HelpText" TextWrapping="Wrap" LineHeight="28" FontSize="14"/>
+                        <Button x:Name="EngineLibraryButton" Content="打开引擎库" Click="OpenEngineLibrary" HorizontalAlignment="Left" Margin="0,16,0,0"/>
+                        <Button x:Name="FormatCatalogButton" Content="打开格式兼容清单" Click="OpenFormatCatalog" HorizontalAlignment="Left" Margin="0,16,0,0"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+        <ScrollViewer x:Name="UpdateView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock Text="软件更新" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,20"/>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button x:Name="UpdateReleasePageButton" DockPanel.Dock="Right" Content="GitHub 发布页" Click="OpenAppUpdateReleasePage"
+                                    AutomationProperties.Name="打开 GitHub 发布页" VerticalAlignment="Top" Margin="12,0,0,0"/>
+                            <StackPanel>
+                                <TextBlock Text="GitHub Releases 在线更新" FontSize="18" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="UpdateCurrentVersionText" Style="{StaticResource MutedText}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <CheckBox x:Name="UpdateAutoCheckBox" Content="启动时自动检查更新" AutomationProperties.Name="启动时自动检查更新" Margin="0,15,0,5"/>
+                        <CheckBox x:Name="UpdateDomesticMirrorBox" Content="优先使用国内 GitHub 加速镜像（失败自动回退官方直连）"
+                                  AutomationProperties.Name="优先使用国内 GitHub 加速镜像" Margin="0,0,0,10"/>
+                        <TextBlock Text="自定义 HTTPS 镜像前缀（选填）" Style="{StaticResource MutedText}" Margin="0,0,0,4"/>
+                        <DockPanel>
+                            <Button x:Name="UpdateSavePrefsButton" DockPanel.Dock="Right" Content="保存更新设置" Click="SaveAppUpdatePreferences"
+                                    AutomationProperties.Name="保存更新设置" Margin="8,0,0,0"/>
+                            <TextBox x:Name="UpdateMirrorPrefixBox" TextChanged="AppUpdateMirrorChanged" MaxLength="2048"
+                                     AutomationProperties.Name="自定义 HTTPS 更新镜像前缀" VerticalContentAlignment="Center"/>
+                        </DockPanel>
+                        <TextBlock x:Name="UpdateMirrorValidationText" TextWrapping="Wrap" Foreground="#9C2E37" Visibility="Collapsed" Margin="0,4,0,0"/>
+                        <TextBlock x:Name="UpdateLastResultText" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,12,0,0"/>
+                        <TextBlock x:Name="UpdateStatusText" Style="{StaticResource MutedText}" Text="尚未检查更新。" TextWrapping="Wrap" Margin="0,12,0,8"/>
+                        <StackPanel x:Name="UpdateOfferPanel" Visibility="Collapsed" Margin="0,0,0,10">
+                            <TextBlock x:Name="UpdatePackageText" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                            <TextBox x:Name="UpdateNotesBox" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                     MaxHeight="150" AutomationProperties.Name="已验签的更新日志"/>
+                        </StackPanel>
+                        <StackPanel x:Name="UpdateProgressPanel" Visibility="Collapsed" Margin="0,0,0,10" AutomationProperties.Name="更新进度">
+                            <ProgressBar x:Name="UpdateProgressBar" Height="6" IsIndeterminate="True" AutomationProperties.Name="软件下载与准备进度"/>
+                            <TextBlock x:Name="UpdateProgressText" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       AutomationProperties.Name="软件下载与准备状态"/>
+                        </StackPanel>
+                        <WrapPanel>
+                            <Button x:Name="UpdateCheckButton" Content="检查更新" Click="CheckAppUpdate" AutomationProperties.Name="检查更新" Margin="0,0,8,4"/>
+                            <Button x:Name="UpdateInstallButton" Content="下载并安装更新" Style="{StaticResource Primary}" Click="InstallAppUpdate"
+                                    IsEnabled="False" Visibility="Collapsed" AutomationProperties.Name="下载并安装更新" Margin="0,0,8,4"/>
+                            <Button x:Name="UpdateSkipVersionButton" Content="忽略此版本" Click="SkipAppUpdate" IsEnabled="False" Visibility="Collapsed"
+                                    AutomationProperties.Name="忽略此版本" Margin="0,0,8,4"/>
+                            <Button x:Name="UpdateCancelButton" Content="取消" Click="CancelAppUpdateClick" IsEnabled="False" Visibility="Collapsed"
+                                    AutomationProperties.Name="取消更新操作" Margin="0,0,8,4"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Grid>
+</Grid>
+<Border Grid.Row="2" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Background="#F8FAFE"><Grid Margin="28,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel VerticalAlignment="Center"><TextBlock x:Name="StatusText" Text="就绪 · 选择游戏文件夹，自动检索提取入口" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}" FontSize="11"/><TextBlock x:Name="BackgroundDownloadStatusText" Visibility="Collapsed" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}" FontSize="11"/></StackPanel><StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+    <Button x:Name="OpenCancelButton" Content="取消打开" Click="CancelTask" Visibility="Collapsed" Padding="7,3" Margin="12,0,10,0"/>
+    <TextBlock x:Name="FooterVersionText" FontSize="10" Foreground="#8B9BB1" VerticalAlignment="Center"/>
+</StackPanel></Grid></Border>
+</Grid></Grid>
+</Window>

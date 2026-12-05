@@ -1,0 +1,71 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+<ItemGroup><EmbeddedResource Include="PortableUpdateRunner.ps1" LogicalName="BlueBox.PortableUpdateRunner" /></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/TopCatKeys.json" WithCulture="false" LogicalName="BlueBox.TopCatKeys"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/TacticsProfiles.json" WithCulture="false" LogicalName="BlueBox.TacticsProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/DacProfiles.json" WithCulture="false" LogicalName="BlueBox.DacProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/MarbleKeys.json" WithCulture="false" LogicalName="BlueBox.MarbleKeys"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/VafsWaveTable.bin" WithCulture="false" LogicalName="BlueBox.VafsWaveTable"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/FairytaleCatalog.json" WithCulture="false" LogicalName="BlueBox.FairytaleCatalog"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/TamamoMgKeys.json" WithCulture="false" LogicalName="BlueBox.TamamoMgKeys"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/TanukiNames.txt.gz" WithCulture="false" LogicalName="BlueBox.TanukiNames"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/LeafAr21Mask.bin" WithCulture="false" LogicalName="BlueBox.LeafAr21Mask"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/PvnsKeys.json" WithCulture="false" LogicalName="BlueBox.PvnsKeys"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/PineSoftCloseUpOffsets.bin" WithCulture="false" LogicalName="BlueBox.PineSoftCloseUpOffsets"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/GPlayCipherTables.bin" WithCulture="false" LogicalName="BlueBox.GPlayCipherTables"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/SeleneKcapProfiles.json" WithCulture="false" LogicalName="BlueBox.SeleneKcapProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/MinoriBsfMips.json" WithCulture="false" LogicalName="BlueBox.MinoriBsfMips"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/AnchorFpdProfile.bin" WithCulture="false" LogicalName="BlueBox.AnchorFpdProfile"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/Glib2PermutationHashes.bin" WithCulture="false" LogicalName="BlueBox.Glib2PermutationHashes"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/NitroProfiles.json" WithCulture="false" LogicalName="BlueBox.NitroProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/RepiProfiles.json" WithCulture="false" LogicalName="BlueBox.RepiProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/RepiFileNames.txt.gz" WithCulture="false" LogicalName="BlueBox.RepiFileNames"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/NoaProfiles.json" WithCulture="false" LogicalName="BlueBox.NoaProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/NekoArchiveNameMaps.bin" WithCulture="false" LogicalName="BlueBox.NekoArchiveNameMaps"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/NekoArchiveNames.txt.gz" WithCulture="false" LogicalName="BlueBox.NekoArchiveNames"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/MusicaPazProfiles.json" WithCulture="false" LogicalName="BlueBox.MusicaPazProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/PurpleCpzStockProfile.json" WithCulture="false" LogicalName="BlueBox.PurpleCpzStockProfile"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/QlieGameProfiles.json" WithCulture="false" LogicalName="BlueBox.QlieGameProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/FrontWingFltTable.bin" WithCulture="false" LogicalName="BlueBox.FrontWingFltTable"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/AdvizNamedPalettes.json" WithCulture="false" LogicalName="BlueBox.AdvizNamedPalettes"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/RasterBankTables.json" WithCulture="false" LogicalName="BlueBox.RasterBankTables"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/Ai5MedProfiles.json" WithCulture="false" LogicalName="BlueBox.Ai5MedProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/NonColorNames.bin.gz" LogicalName="BlueBox.NonColorNames" WithCulture="false"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/StaticArchiveLists.json.gz" LogicalName="BlueBox.StaticArchiveLists"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/PkzCipher.bin" LogicalName="BlueBox.PkzCipher"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/GameSystemCmpKeys.json" LogicalName="BlueBox.GameSystemCmpKeys"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/MorningIndex.bin" LogicalName="BlueBox.MorningIndex"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/AbogadoTables.bin" LogicalName="BlueBox.AbogadoTables"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/MebiusTables.bin" LogicalName="BlueBox.MebiusTables"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/BRoomTables.bin" LogicalName="BlueBox.BRoomTables"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/AgsMasks.json" LogicalName="BlueBox.AgsMasks"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/ArchiveProfiles.json" LogicalName="BlueBox.ArchiveProfiles"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/FcdTables.bin" LogicalName="BlueBox.FcdTables"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/CmvsTables.bin" LogicalName="BlueBox.CmvsTables"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/Cx204-2F9.bin" LogicalName="BlueBox.Cx204-2F9"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/Xp3Cx.json" LogicalName="BlueBox.Xp3Cx"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/Xp3Neko.json" LogicalName="BlueBox.Xp3Neko"/></ItemGroup>
+<ItemGroup>
+  <PackageReference Include="NVorbis" Version="0.10.5"/>
+  <PackageReference Include="ZstdSharp.Port" Version="0.9.1"/>
+  <InternalsVisibleTo Include="BlueBox.Tests"/>
+  <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.26.0"/>
+  <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.15"/>
+  <PackageReference Include="Tokenizers.HuggingFace" Version="3.23.1"/>
+  <Content Include="../../vendor/vc-runtime-14.51.36247-x64/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="../../vendor/vc-runtime-14.51.36247-x64/source.json" Link="licenses/vc-runtime-source.json" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="../../vendor/multilingual-e5-small-int8/*" Link="models/e5/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+</ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Profiles/ScrPlayerImageTables.bin" LogicalName="BlueBox.ScrPlayerImageTables" /></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Profiles/Giga273Layouts.json.gz" WithCulture="false" LogicalName="BlueBox.Giga273Layouts"/>
+    <EmbeddedResource Include="Profiles/LucifenLpkProfiles.json" LogicalName="BlueBox.LucifenLpkProfiles"/>
+    <EmbeddedResource Include="Profiles/MalieLibpProfiles.json" LogicalName="BlueBox.MalieLibpProfiles"/>
+  </ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Profiles/HibikiWorksProfiles.json.gz" LogicalName="BlueBox.HibikiWorksProfiles" WithCulture="false"/></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../vendor/fsb5-vorbis-setups/setup-packets.bin.gz" LogicalName="BlueBox.Fsb5VorbisSetups" WithCulture="false"/>
+    <Content Include="../../vendor/fsb5-vorbis-setups/fsb5-vorbis-NOTICES.txt;../../vendor/fsb5-vorbis-setups/fsb5-vorbis-source.json" Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest"/>
+    <Content Include="Licenses/bcdec.txt" Link="licenses/bcdec.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

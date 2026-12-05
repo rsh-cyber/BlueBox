@@ -1,0 +1,3 @@
+本地 GARbro 参考包 GameData/Formats.dat SHA-256 dc44a2675989dbdd9f6bab074d31eeecf9cedd5bbff4931a0feee6bbee4dbe8f
+ACTGS 六组字节序列及 PKG/2 一组字参数取自参考包原有的格式配置。蓝匣独立实现索引与载荷读取。
+仅格式参数的 SHA-256 eef85748951ab33509d4e96ae110bd32b034b90332eb7c36d1a2131cedcb4bf5

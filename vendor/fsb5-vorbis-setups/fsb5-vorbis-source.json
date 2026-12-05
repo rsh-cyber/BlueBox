@@ -1,0 +1,13 @@
+{
+  "description": "Generic Vorbis identification-independent setup packets keyed by their IEEE CRC32 in FSB5 VORBISDATA. No audio packets are included.",
+  "upstream": "https://github.com/vgmstream/vgmstream/blob/5bc6ae578876b1e75bec581c8eb264b2cc8a9c66/src/coding/libs/vorbis_codebooks_fsb.h",
+  "upstreamSha256": "f1e7a8c46de6babd0ed577bde0a13e8b7dab68dd9fd3082188b78dbc8057e752",
+  "packedSha256": "f0d3c4bf4a466ee7c15cdc86d3496a9daa4cdba660a1c7d7156cd3f94e58e235",
+  "license": "https://github.com/vgmstream/vgmstream/blob/5bc6ae578876b1e75bec581c8eb264b2cc8a9c66/COPYING",
+  "upstreamExtractionProject": "https://github.com/HearthSim/python-fsb5/tree/5acfaed9b44167eeebbd5f0414745cc23a2104a7",
+  "vorbisSpecification": "https://xiph.org/vorbis/doc/Vorbis_I_spec.html",
+  "packetCount": 161,
+  "packing": "GZip over ASCII FSV1, little-endian UInt16 packet count, then records sorted by CRC32: UInt32 CRC, UInt8 mode count, UInt16 length and unmodified setup packet bytes.",
+  "rebuild": "node scripts/BuildFsb5VorbisSetups.cjs <pinned vorbis_codebooks_fsb.h>",
+  "syntheticFixtureEncoder": "https://github.com/higuma/ogg-vorbis-encoder-js/tree/7a872423f416e330e925f5266d2eb66cff63c1b6"
+}

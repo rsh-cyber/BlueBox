@@ -1,0 +1,6 @@
+AGES Mk2 的 FCD 格式参数
+
+来源为本机 GARbro GameData/Formats.dat 的 FcdScheme。此文件记录格式参数及其校验值。
+Context（4168 字节） b65814829573911ad17a45a7ca728a80875cd6f5dd33b8bd67f1d6d1dcd8ff08
+Md5Addition（16384 字节） a76b6b8124147f9dcb547096b8a2fbf2f0e57e0e8ff41eec1682cfa59dea2a37
+读取、校验及音频导出均由蓝匣执行。

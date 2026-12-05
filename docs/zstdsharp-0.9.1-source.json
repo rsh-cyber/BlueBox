@@ -1,0 +1,9 @@
+{
+  "package": "ZstdSharp.Port",
+  "version": "0.9.1",
+  "distribution": "https://www.nuget.org/packages/ZstdSharp.Port/0.9.1",
+  "source": "https://github.com/oleg-st/ZstdSharp/tree/a241a74ab821c7d28fca8a04ec8e3aa0d397bad5",
+  "license": "MIT",
+  "dependencyLicenses": ["zstandard-1.6.0-LICENSE.txt"],
+  "nugetSha256": "41620B6EF74E5E474CB73799081636324C668AB58FD126986A769A3B5E1479F6"
+}

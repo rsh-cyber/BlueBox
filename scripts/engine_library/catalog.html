@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>引擎库 · 蓝匣</title>
+<style>
+:root{color-scheme:light;font:15px/1.55 "Microsoft YaHei UI","Segoe UI",sans-serif;color:#162e54;background:#f1f5fb}*{box-sizing:border-box}
+body{margin:0}header{background:#11284c;color:white;padding:20px max(5%,calc((100vw - 1160px)/2));font-weight:650}
+main{max-width:1200px;padding:32px 20px;margin:auto}h1{font-size:30px;margin:0 0 6px}p{margin:0 0 18px;color:#455f80}
+.filters,article,nav{background:white;border:1px solid #d7e3f3;border-radius:10px}.filters{padding:16px;display:flex;gap:12px;flex-wrap:wrap}
+label{font-size:13px;display:grid;gap:4px}label:first-child{flex:1;min-width:220px}input,select,button{font:inherit;border:1px solid #b9cce4;border-radius:5px;background:white;color:inherit;padding:7px 10px}
+input:focus,select:focus,button:focus-visible,summary:focus-visible{outline:2px solid #1e62d5}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}
+nav{display:flex;align-items:center;gap:8px;padding:8px 12px;margin:14px 0}#total{flex:1}details{padding:10px 16px;border-bottom:1px solid #e4ebf4}details:last-child{border:0}
+summary{cursor:pointer;overflow-wrap:anywhere}summary strong{margin:0 8px}small{color:#4d6787}em{font-style:normal;color:#12499a}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:7px 0;color:#304c70}
+footer{margin:15px 0 30px;color:#536b89;font-size:13px}
+</style>
+<header>蓝匣　/　引擎库</header>
+<main><h1>引擎与格式</h1><p><a href="核验索引.html">读取器与配置的逐项核验结果</a></p><p id="overview"></p>
+<div class="filters"><label>搜索<input id="q" type="search" placeholder="引擎、游戏、扩展名、文件头或程序名" autocomplete="off"></label>
+<label>资料类型<select id="kind"><option value="">全部</option></select></label>
+<label>证据状态<select id="state"><option value="">全部</option></select></label></div>
+<nav aria-label="翻页"><span aria-live="polite" id="total"></span><button id="prev">上一页</button><button id="next">下一页</button></nav>
+<article id="rows" aria-label="检索结果"></article>
+<footer>点开条目可看适用范围与证据出处。完整的对象、字典、调用与验收字段可在同目录的「引擎库.sqlite3」中查询。</footer></main>
+<script id="data" type="application/json">@@DATA@@</script>
+<script>
+'use strict';
+const {rows,overview}=JSON.parse(document.getElementById('data').textContent);
+const byId=id=>document.getElementById(id);
+byId('overview').textContent=overview;
+const norm=v=>(v||'').normalize('NFKC').toLowerCase();
+const records=rows.map(([kind,title,family,state,summary,keys,source],id)=>({kind,title,family,state,summary,keys,source,id,
+ hay:norm([kind,title,family,state,summary,keys,source].join(' '))}));
+for(const field of ['kind','state']){
+  const select=byId(field);
+  for(const value of new Set(records.map(row=>row[field]))){select.add(new Option(value,value));}
+}
+const pageSize=30;
+let page=0,visible=[];
+function apply(){
+  let query=norm(byId('q').value.trim());
+  if(/^(?:[a-f\d]{2}[ -]){3}[a-f\d]{2}$/i.test(query))query=query.replace(/[ -]/g,'');
+  if(/^\.[a-z0-9]{1,12}$/.test(query))query=query.slice(1);
+  const words=query.split(/\s+/).filter(Boolean);
+  const kind=byId('kind').value,state=byId('state').value;
+  visible=records.filter(row=>(!kind||row.kind===kind)&&(!state||row.state===state)&&words.every(word=>row.hay.includes(word)));
+  if(query){
+    const score=r=>norm(r.title)===query?0:norm(r.family)===query?1:norm(r.title).includes(query)?2:3;
+    visible.sort((a,b)=>score(a)-score(b)||a.id-b.id);
+  }
+  page=0;render();
+}
+function render(){
+  const body=byId('rows');body.replaceChildren();
+  const pages=Math.ceil(visible.length/pageSize);
+  byId('total').textContent=visible.length?visible.length+' 项 · 第 '+(page+1)+' / '+pages+' 页':'没有符合条件的条目';
+  byId('prev').disabled=page===0;byId('next').disabled=page+1>=pages;
+  for(const row of visible.slice(page*pageSize,(page+1)*pageSize)){
+    const details=document.createElement('details'),summary=document.createElement('summary');
+    for(const [tag,value] of [['small',row.kind],['strong',row.title],['em',row.state],['small','　'+row.family]]){
+      const element=document.createElement(tag);element.textContent=value;summary.append(element);
+    }
+    const text=document.createElement('pre'),source=document.createElement('small');
+    text.textContent=row.summary;source.textContent=row.source;details.append(summary,text,source);body.append(details);
+  }
+}
+for(const id of ['q','kind','state'])byId(id).addEventListener(id==='q'?'input':'change',apply);
+byId('prev').onclick=()=>{if(page>0){page--;render();}};
+byId('next').onclick=()=>{if((page+1)*pageSize<visible.length){page++;render();}};
+apply();
+</script></html>

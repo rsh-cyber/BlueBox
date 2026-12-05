@@ -1,0 +1,10 @@
+{
+  "blueBoxVersion": "0.5.27",
+  "reference": "D:\\galtool\\解包文件夹\\解包文件夹",
+  "baseDatabaseSha256": "66923e98a00f3d4ede7a995f44709f837cd08d1ec8942a163913f6cdd3db2de7",
+  "sha256": {
+    "核验索引.html": "fb848ae958785e00ec692e38481ab9fe5288f87a68fd4523cdfdac5acb9a363b",
+    "核验账本.sqlite3": "eda65ae8126cb9308c4123803762743d99d649227993a3040a93f2f874047fe2",
+    "封包运行时签名.json": "23e72ae921dbe2b42d0b4c134f8ae3778bb390364c0c51ff4f171928d91f160e"
+  }
+}

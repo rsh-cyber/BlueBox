@@ -1,0 +1,114 @@
+{
+  "known": [
+    {
+      "name": "script.dat",
+      "seed": 41,
+      "step": 13
+    },
+    {
+      "name": "bg.dat",
+      "seed": 89,
+      "step": 59
+    },
+    {
+      "name": "mov.dat",
+      "seed": 53,
+      "step": 19
+    },
+    {
+      "name": "script.dat",
+      "seed": 71,
+      "step": 97
+    },
+    {
+      "name": "bg.dat",
+      "seed": 67,
+      "step": 19
+    },
+    {
+      "name": "mov.dat",
+      "seed": 53,
+      "step": 17
+    },
+    {
+      "name": "script.dat",
+      "seed": 23,
+      "step": 67
+    },
+    {
+      "name": "bg.dat",
+      "seed": 31,
+      "step": 17
+    },
+    {
+      "name": "mov.dat",
+      "seed": 13,
+      "step": 41
+    },
+    {
+      "name": "script.dat",
+      "seed": 67,
+      "step": 71
+    },
+    {
+      "name": "bg.dat",
+      "seed": 31,
+      "step": 67
+    },
+    {
+      "name": "mov.dat",
+      "seed": 53,
+      "step": 19
+    },
+    {
+      "name": "script.dat",
+      "seed": 11,
+      "step": 41
+    },
+    {
+      "name": "bg.dat",
+      "seed": 89,
+      "step": 97
+    },
+    {
+      "name": "mov.dat",
+      "seed": 17,
+      "step": 31
+    },
+    {
+      "name": "script.dat",
+      "seed": 23,
+      "step": 67
+    },
+    {
+      "name": "bg.dat",
+      "seed": 19,
+      "step": 31
+    },
+    {
+      "name": "mov.dat",
+      "seed": 41,
+      "step": 53
+    },
+    {
+      "name": "script.dat",
+      "seed": 71,
+      "step": 23
+    },
+    {
+      "name": "bg.dat",
+      "seed": 67,
+      "step": 97
+    },
+    {
+      "name": "mov.dat",
+      "seed": 41,
+      "step": 13
+    }
+  ],
+  "encrypted": [
+    "bg.dat",
+    "mov.dat",
+    "script.dat"
+  ]
+}

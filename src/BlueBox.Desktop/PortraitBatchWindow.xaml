@@ -1,0 +1,225 @@
+<Window x:Class="BlueBox.Desktop.PortraitBatchWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:BlueBox.Desktop"
+        Title="批量拼接立绘" Width="1040" Height="720" MinWidth="760" MinHeight="560"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True"
+        FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="#172B4D" Background="#F3F6FC">
+    <Window.Resources>
+        <local:ThumbnailConverter x:Key="BatchThumb"/>
+        <DrawingBrush x:Key="BatchChecker" TileMode="Tile" Viewport="0,0,16,16" ViewportUnits="Absolute">
+            <DrawingBrush.Drawing>
+                <DrawingGroup>
+                    <GeometryDrawing Brush="#F4F7FC" Geometry="M0,0 L16,0 16,16 0,16Z"/>
+                    <GeometryDrawing Brush="#E6ECF5" Geometry="M0,0 L8,0 8,8 0,8Z M8,8 L16,8 16,16 8,16Z"/>
+                </DrawingGroup>
+            </DrawingBrush.Drawing>
+        </DrawingBrush>
+        <Style x:Key="BatchButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="Margin" Value="0,0,6,0"/>
+        </Style>
+        <Style x:Key="BatchLabel" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+        <Style x:Key="BatchList" TargetType="ListBox" BasedOn="{StaticResource {x:Type ListBox}}">
+            <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+            <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+            <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+        </Style>
+        <DataTemplate x:Key="BatchLayer">
+            <DockPanel LastChildFill="True">
+                <Border Width="44" Height="44" Margin="0,0,8,0" Background="{StaticResource BatchChecker}" CornerRadius="4">
+                    <Image Source="{Binding ImagePath, Converter={StaticResource BatchThumb}}" Stretch="Uniform"/>
+                </Border>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Name}" ToolTip="{Binding FileName}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Coordinates}" Foreground="#63748F" FontSize="11"/>
+                </StackPanel>
+            </DockPanel>
+        </DataTemplate>
+        <DataTemplate x:Key="BatchCheckableLayer">
+            <CheckBox VerticalContentAlignment="Center" AutomationProperties.Name="{Binding Name}"
+                      IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource BatchLayer}"/>
+            </CheckBox>
+        </DataTemplate>
+        <DataTemplate x:Key="BatchPreset">
+            <CheckBox Padding="0,2" Content="{Binding Label}" ToolTip="{Binding Label}"
+                      IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+        </DataTemplate>
+    </Window.Resources>
+    <Grid Margin="16">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="1.55*" MinWidth="397"/>
+            <ColumnDefinition Width="12"/>
+            <ColumnDefinition Width="*" MinWidth="283"/>
+        </Grid.ColumnDefinitions>
+        <TabControl x:Name="BatchModePicker" AutomationProperties.AutomationId="BatchModePicker"
+                    AutomationProperties.Name="批量拼接模式"
+                    Padding="12" Background="White" BorderBrush="#DCE5F2" SelectionChanged="ChangeMode">
+            <TabItem x:Name="BatchPresetTab" Header="预设批量（服装 × 表情）" AutomationProperties.AutomationId="BatchPresetTab">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Text="服装 / 姿势" Style="{StaticResource BatchLabel}"/>
+                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
+                            <Button x:Name="BatchDressSelectAllButton" Content="全选" AutomationProperties.Name="全选服装"
+                                    Click="SelectAllDresses" Style="{StaticResource BatchButton}"/>
+                            <Button Content="清空" AutomationProperties.Name="清空服装"
+                                    Click="ClearDresses" Style="{StaticResource BatchButton}"/>
+                        </StackPanel>
+                        <ListBox x:Name="BatchDressList" AutomationProperties.AutomationId="BatchDressList" AutomationProperties.Name="服装 / 姿势"
+                                 Style="{StaticResource BatchList}" ItemTemplate="{StaticResource BatchPreset}"/>
+                    </DockPanel>
+                    <DockPanel Grid.Column="2">
+                        <TextBlock DockPanel.Dock="Top" Text="表情预设" Style="{StaticResource BatchLabel}"/>
+                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
+                            <Button x:Name="BatchFaceSelectAllButton" Content="全选" AutomationProperties.Name="全选表情"
+                                    Click="SelectAllFaces" Style="{StaticResource BatchButton}"/>
+                            <Button Content="清空" AutomationProperties.Name="清空表情"
+                                    Click="ClearFaces" Style="{StaticResource BatchButton}"/>
+                        </StackPanel>
+                        <ListBox x:Name="BatchFaceList" AutomationProperties.AutomationId="BatchFaceList" AutomationProperties.Name="表情预设"
+                                 Style="{StaticResource BatchList}" ItemTemplate="{StaticResource BatchPreset}"/>
+                    </DockPanel>
+                </Grid>
+            </TabItem>
+            <TabItem x:Name="BatchGroupTab" Header="分组笛卡尔积" AutomationProperties.AutomationId="BatchGroupTab">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="2*"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="3*"/>
+                    </Grid.ColumnDefinitions>
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Text="图层分组" Style="{StaticResource BatchLabel}"/>
+                        <CheckBox x:Name="BatchGroupAllowNoneBox" DockPanel.Dock="Bottom" Margin="0,6,0,0"
+                                  Content="允许留空（无）" AutomationProperties.AutomationId="BatchGroupAllowNoneBox"
+                                  Checked="ChangeGroupAllowNone" Unchecked="ChangeGroupAllowNone"/>
+                        <ListBox x:Name="BatchGroupList" DisplayMemberPath="Summary" AutomationProperties.AutomationId="BatchGroupList"
+                                 AutomationProperties.Name="图层分组" Style="{StaticResource BatchList}" SelectionChanged="SelectGroup"/>
+                    </DockPanel>
+                    <DockPanel Grid.Column="2">
+                        <TextBlock DockPanel.Dock="Top" Text="本组图层" Style="{StaticResource BatchLabel}"/>
+                        <TextBox x:Name="BatchGroupSearchBox" DockPanel.Dock="Top" Margin="0,0,0,8" Padding="6"
+                                 AutomationProperties.Name="搜索本组图层" ToolTip="搜索名称、图层 ID 或文件名"
+                                 TextChanged="FilterGroupLayers"/>
+                        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                            <Button x:Name="BatchGroupSelectAllButton" Content="全选本组"
+                                    Click="SelectAllGroupLayers" Style="{StaticResource BatchButton}"/>
+                            <Button x:Name="BatchGroupClearButton" Content="清空本组"
+                                    Click="ClearGroupLayers" Style="{StaticResource BatchButton}"/>
+                        </WrapPanel>
+                        <ListBox x:Name="BatchGroupLayerList" AutomationProperties.AutomationId="BatchGroupLayerList"
+                                 AutomationProperties.Name="本组图层" Style="{StaticResource BatchList}" ItemTemplate="{StaticResource BatchCheckableLayer}"/>
+                    </DockPanel>
+                </Grid>
+            </TabItem>
+            <TabItem x:Name="BatchFreeTab" Header="自由槽位批量（通用）" AutomationProperties.AutomationId="BatchFreeTab">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Text="候选图层" Style="{StaticResource BatchLabel}"/>
+                        <ComboBox x:Name="BatchFreeGroupPicker" DockPanel.Dock="Top" DisplayMemberPath="Name" Margin="0,0,0,6"
+                                  AutomationProperties.AutomationId="BatchFreeGroupPicker" AutomationProperties.Name="目录或文件名前缀"
+                                  SelectionChanged="FilterFreeCandidates"/>
+                        <TextBox x:Name="BatchFreeSearchBox" DockPanel.Dock="Top" Margin="0,0,0,6" Padding="6"
+                                 AutomationProperties.AutomationId="BatchFreeSearchBox" AutomationProperties.Name="搜索候选图层"
+                                 ToolTip="搜索名称、分组或文件名" TextChanged="FilterFreeCandidates"/>
+                        <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                            <Button x:Name="BatchFreeAddButton" Content="加入当前槽位" Click="AddToSlot" Style="{StaticResource BatchButton}"/>
+                            <Button Content="添加图片…" Click="PickFiles" Style="{StaticResource BatchButton}"/>
+                        </WrapPanel>
+                        <ListBox x:Name="BatchFreeCandidateList" SelectionMode="Extended" AutomationProperties.AutomationId="BatchFreeCandidateList"
+                                 AutomationProperties.Name="候选图层" Style="{StaticResource BatchList}" ItemTemplate="{StaticResource BatchLayer}"
+                                 SelectionChanged="ChangeFreeSelection"/>
+                    </DockPanel>
+                    <Grid Grid.Column="2">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="2*" MinHeight="112"/>
+                            <RowDefinition Height="3*" MinHeight="120"/>
+                        </Grid.RowDefinitions>
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="槽位列表" Style="{StaticResource BatchLabel}"/>
+                            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                                <Button x:Name="BatchNewSlotButton" Content="新建槽位" Click="NewSlot" Style="{StaticResource BatchButton}"/>
+                                <Button x:Name="BatchDeleteSlotButton" Content="删除槽位" Click="DeleteSlot" Style="{StaticResource BatchButton}"/>
+                            </WrapPanel>
+                            <CheckBox x:Name="BatchSlotAllowNoneBox" DockPanel.Dock="Bottom" Content="允许留空（无）"
+                                      Margin="0,4,0,6" Checked="ChangeSlotAllowNone" Unchecked="ChangeSlotAllowNone"/>
+                            <ListBox x:Name="BatchSlotList" DisplayMemberPath="Summary" SelectionChanged="SelectSlot"
+                                     AutomationProperties.AutomationId="BatchSlotList" AutomationProperties.Name="槽位列表"
+                                     Style="{StaticResource BatchList}"/>
+                        </DockPanel>
+                        <DockPanel Grid.Row="1" Margin="0,6,0,0">
+                            <TextBlock DockPanel.Dock="Top" Text="当前槽位内图层" Style="{StaticResource BatchLabel}"/>
+                            <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                                <Button x:Name="BatchRemoveItemsButton" Content="移除所选" Click="RemoveFromSlot" Style="{StaticResource BatchButton}"/>
+                                <Button x:Name="BatchClearSlotButton" Content="清空槽位" Click="ClearSlot" Style="{StaticResource BatchButton}"/>
+                            </WrapPanel>
+                            <ListBox x:Name="BatchSlotItemsList" SelectionMode="Extended" AutomationProperties.AutomationId="BatchSlotItemsList"
+                                     AutomationProperties.Name="当前槽位内图层" Style="{StaticResource BatchList}" ItemTemplate="{StaticResource BatchLayer}"
+                                     SelectionChanged="ChangeFreeSelection"/>
+                        </DockPanel>
+                    </Grid>
+                </Grid>
+            </TabItem>
+        </TabControl>
+        <Border Grid.Column="2" Background="White" BorderBrush="#DCE5F2" BorderThickness="1" CornerRadius="10" Padding="12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*" MinHeight="82"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <TextBlock Text="首个组合预览" Style="{StaticResource BatchLabel}" FontSize="15"/>
+                <Border Grid.Row="1" Background="{StaticResource BatchChecker}" CornerRadius="5" ClipToBounds="True">
+                    <Image x:Name="BatchPreviewImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"
+                           AutomationProperties.AutomationId="BatchPreviewImage" AutomationProperties.Name="首个组合预览"/>
+                </Border>
+                <TextBlock x:Name="BatchPreviewMeta" Grid.Row="2" Margin="0,6,0,0" Foreground="#63748F" TextWrapping="Wrap"
+                           AutomationProperties.AutomationId="BatchPreviewMeta"/>
+                <StackPanel Grid.Row="3" Margin="0,12,0,0">
+                    <TextBlock x:Name="BatchCountText" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap"
+                               AutomationProperties.AutomationId="BatchCountText"/>
+                    <CheckBox x:Name="BatchAutoSortBox" Content="按不透明面积自动排序" Margin="0,6,0,2"
+                              AutomationProperties.AutomationId="BatchAutoSortBox" Checked="ChangeSort" Unchecked="ChangeSort"/>
+                    <CheckBox x:Name="BatchFixedLayersBox" Content="包含工作台当前图层" Margin="0,2,0,2"
+                              Checked="ChangeFixedLayers" Unchecked="ChangeFixedLayers"/>
+                    <TextBlock Text="输出目录" Style="{StaticResource BatchLabel}" Margin="0,10,0,4"/>
+                    <DockPanel>
+                        <Button x:Name="BatchChooseOutputButton" DockPanel.Dock="Right" Content="选择输出目录…" Margin="6,0,0,0"
+                                Padding="7,6" Click="ChooseOutput"/>
+                        <TextBox x:Name="BatchOutputPathBox" Padding="6" AutomationProperties.AutomationId="BatchOutputPathBox"
+                                 AutomationProperties.Name="输出目录" TextChanged="ChangeOutputPath"/>
+                    </DockPanel>
+                    <ProgressBar x:Name="BatchProgressBar" Margin="0,10,0,0" Minimum="0" Maximum="100"
+                                 AutomationProperties.AutomationId="BatchProgressBar"/>
+                    <TextBlock x:Name="BatchStatusText" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="46"
+                               Margin="0,6,0,8" Foreground="#63748F" AutomationProperties.AutomationId="BatchStatusText"/>
+                    <WrapPanel>
+                        <Button x:Name="BatchStartButton" Content="开始批量生成" Style="{DynamicResource Primary}" Padding="9,6"
+                                Margin="0,0,5,2" Click="StartBatch" IsEnabled="False" AutomationProperties.AutomationId="BatchStartButton"/>
+                        <Button x:Name="BatchCancelButton" Content="取消" Style="{StaticResource BatchButton}" Click="CancelBatch"
+                                IsEnabled="False" AutomationProperties.AutomationId="BatchCancelButton"/>
+                        <Button x:Name="BatchOpenOutputButton" Content="打开输出目录" Style="{StaticResource BatchButton}" Click="OpenOutput"
+                                IsEnabled="False" AutomationProperties.AutomationId="BatchOpenOutputButton"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
