@@ -34,7 +34,9 @@ public sealed class ExecutableHint
 }
 internal sealed class ScanFile
 {
+    public string? PeripheralKind { get; set; }
     public string? NscripterDirectoryIssue { get; set; }
+    internal bool? PyInstallerCookieFound { get; set; }
     public string Path { get; init; } = "";
     public string Directory => System.IO.Path.GetDirectoryName(Path)!;
     public string Name => System.IO.Path.GetFileName(Path);
@@ -46,6 +48,8 @@ internal sealed class FormatFinding
 {
     public ScanFile File { get; init; } = new();
     internal string? RecognitionRoot { get; init; }
+    internal string[]? DiscCompanions { get; init; }
+    internal DiscScanSummary? OpticalDisc { get; init; }
     public PackageCoverage? Coverage { get; init; }
     public string EngineId { get; init; } = "";
     public string Format { get; init; } = "";

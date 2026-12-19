@@ -40,10 +40,26 @@ internal static class Task031WorkbenchTests
                 Require(Find<ItemsControl>(window, "RecentItems").Items.Count == 0 &&
                     Find<Button>(window, "RefreshLibraryButton").IsEnabled, "Empty resource library or refresh is inaccessible.");
                 Find<Button>(window, "NavCoExtract").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.UpdateLayout();
                 Require(Find<FrameworkElement>(window, "CoExtractView").IsVisible &&
                     Find<TextBlock>(window, "CoExtractReadiness").Text.Contains("multilingual-e5-small-int8", StringComparison.Ordinal) &&
                     !Find<Button>(window, "CoExtractRollback").IsEnabled && !Find<Button>(window, "CoExtractCopyBrief").IsEnabled,
                     "Workbench starter state is incomplete.");
+                bool missing = window.CoExtractReadiness.Text.Contains("文件缺失");
+                Require(window.CoConnectionStatus.IsVisible &&
+                    window.CoConnectionStatus.Text.Contains(missing ? "AI 组件缺失" : "AI 协作接口已就绪") &&
+                    window.CoConnectionDetails.IsExpanded == missing && window.CoExtractReadiness.IsVisible == missing &&
+                    window.CoExtractCopyBrief.IsVisible && !window.CoTaskBegin.IsVisible && !window.CoGoRegularExtract.IsVisible &&
+                    !window.CoWorkbenchAdvanced.IsExpanded && !window.CoPatchBadge.IsVisible &&
+                    !window.CoExtractRules.IsVisible && !window.CoExtractRefresh.IsVisible &&
+                    !window.CoRecoverHistory.IsVisible, "Setup warnings or advanced sections have the wrong default visibility.");
+                window.CoConnectionDetails.IsExpanded = true;
+                window.CoWorkbenchAdvanced.IsExpanded = true;
+                window.UpdateLayout();
+                Require(window.CoExtractReadiness.IsVisible && window.CoExtractReadiness.Text.Contains("bluebox-cli.exe") &&
+                    window.CoExtractReadiness.Text.Contains(@"skill\SKILL.md") && window.CoExtractRules.IsVisible &&
+                    window.CoExtractRefresh.IsVisible,
+                    "Workbench configuration or maintenance actions are unreachable.");
                 var editor = Find<OrganizeRulesEditor>(window, "CoExtractRules");
                 editor.LoadExample();
                 Require(editor.ValidateDraft() && !File.Exists(rules) && SafeFiles.HashFile(settings) == baseline,
@@ -143,7 +159,7 @@ internal static class Task031WorkbenchTests
                 pump(window.ScanFolderAsync(scannedGal));
                 pump(window.ShowCoExtractionAsync());
                 Require(Find<TextBlock>(window, "CoExtractSource").Text.Contains("陌生Gal测试", StringComparison.Ordinal) &&
-                    Find<TextBlock>(window, "CoExtractSource").Text.Contains("提取界面当前读取", StringComparison.Ordinal) &&
+                    !window.CoExtractSource.Text.Contains(scannedGal) && window.CoExtractDiagnosis.Text.Contains("游戏文件夹") &&
                     Find<Button>(window, "CoExtractCopyBrief").IsEnabled &&
                     Find<Button>(window, "CoExtractRefresh").IsEnabled &&
                     window.CurrentProjectBrief.Contains(scannedGal, StringComparison.Ordinal) &&
@@ -169,6 +185,21 @@ internal static class Task031WorkbenchTests
                 pump(rescan);
                 Require(rescan.Result && Find<TextBlock>(window, "CoExtractSource").Text.Contains("陌生Gal测试", StringComparison.Ordinal),
                     "Rescanning the Extraction Gal from CoExtract failed.");
+
+                // Same game root, different input snapshots and different write targets.
+                var same = ProjectRepository.Open(libProject);
+                same.Document.SourceRoot = scannedGal;
+                DataJson.Save(Path.Combine(libProject, "bluebox.project.json"), same.Document);
+                pump(window.OpenProjectAsync(libProject));
+                File.WriteAllBytes(Path.Combine(scannedGal, "patch.bin"), new byte[200]);
+                pump(window.ScanFolderAsync(scannedGal));
+                pump(window.ShowCoExtractionAsync());
+                Require(window.CoExtractTargetPicker.Items.Count == 2 && window.CoExtractTargetPicker.SelectedIndex == 0 &&
+                    window.CurrentProjectBrief.Contains(scannedGal) && window.CurrentProjectBrief.Contains("bluebox_ingest"),
+                    "TASK-114 same-root scan hidden by library.");
+                pump(window.ShowCoExtractionAsync(preferProject: true));
+                Require(window.CoExtractTargetPicker.SelectedIndex == 1 && window.CurrentProjectBrief.Contains("bluebox_diagnose"),
+                    "TASK-114 same-root project not independently selectable.");
             }
             finally { window.Close(); }
         });
@@ -257,6 +288,14 @@ internal static class Task031WorkbenchTests
             Require(window.CurrentSession?.Root == project && Find<Button>(window, "ResultsCoExtract").IsVisible &&
                 Find<TextBlock>(window, "ResultsCoSource").Text.Contains("共解入库", StringComparison.Ordinal), "Result shortcut or project source badge is missing.");
             pump(window.ShowCoExtractionAsync());
+            window.UpdateLayout();
+            Require(!window.CoWorkbenchAdvanced.IsExpanded && window.CoExtractCopyBrief.IsVisible &&
+                !window.CoTaskBegin.IsVisible && !window.CoGoRegularExtract.IsVisible,
+                "The imported project brief depends on expanding maintenance tools.");
+            window.CoWorkbenchAdvanced.IsExpanded = true;
+            window.UpdateLayout();
+            Require(!window.CoPatchBadge.IsVisible && window.CoExtractHistoryEmpty.IsVisible &&
+                window.CoExtractRefresh.IsVisible, "An unpatched project reported a patch or hid maintenance actions.");
             var initialBrief = CheckedBrief(window, project);
             var initialModels = PreviewProofs(window.CurrentSession!, fixture);
             Require(initialModels.Length == 1, "Expected a single initial model.");
@@ -294,6 +333,13 @@ internal static class Task031WorkbenchTests
                 Require(track.Length == new FileInfo(Path.Combine(stage, voice)).Length, "WPF audio proof rejected the recorded track.");
             }
             var history = Find<ListBox>(window, "CoExtractHistory");
+            window.CoWorkbenchAdvanced.IsExpanded = false;
+            window.UpdateLayout();
+            Require(!history.IsVisible && window.CoPatchBadge.IsVisible &&
+                window.CoPatchBadge.Text.Contains("含 1 条历史补丁"), "A real patch was missing from the collapsed heading.");
+            window.CoWorkbenchAdvanced.IsExpanded = true;
+            window.UpdateLayout();
+            Require(history.IsVisible && window.CoExtractRollback.IsVisible, "Patch history and rollback were not revealed.");
             var entry = (CoExtractionPatchRecord)history.Items[0];
             string snapshotHash = SafeFiles.HashFile(Path.Combine(project, "诊断", "回滚快照", snapshot, "snapshot.json"));
             Require(history.Items.Count == 1 && entry.SnapshotId == snapshot && entry.SnapshotSha256 == snapshotHash &&
@@ -310,7 +356,8 @@ internal static class Task031WorkbenchTests
             Require(Find<Button>(window, "CoExtractRollback").IsEnabled, "There is no valid one-click rollback target.");
             var rollback = window.RollbackCoExtractionAsync(snapshot);
             pump(rollback);
-            Require(rollback.Result && history.Items.Count == 0 && window.CurrentSession?.Lines.Count == 1,
+            Require(rollback.Result && history.Items.Count == 0 && window.CurrentSession?.Lines.Count == 1 &&
+                !window.CoPatchBadge.IsVisible && window.CoPatchBadge.Text.Length == 0,
                 "The workbench rollback operation failed to reload the restored project.");
             var finalIndexes = IndexDigests(project);
             var finalOrganized = HashTree(organizedRoot);

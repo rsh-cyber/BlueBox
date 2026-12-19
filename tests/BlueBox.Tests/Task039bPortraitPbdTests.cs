@@ -2,10 +2,62 @@ using System.Diagnostics;
 using System.IO;
 using BlueBox.Core;
 
+// Both portrait checks reopen the same native project. Explicit but unusable input is a failure, never a skip.
+internal static class AtriPortraitFixture
+{
+    private const string LegacyProject = @"D:\gal解包\06_测试软件输出\ATRI -My Dear Moments- v1.3_20261203_153110";
+    private static string? ConfiguredProject => Environment.GetEnvironmentVariable("BLUEBOX_TEST_ATRI_PROJECT");
+    private static string? ConfiguredArchive => Environment.GetEnvironmentVariable("BLUEBOX_TEST_ATRI_FGIMAGE");
+    private static readonly Dictionary<(string Root, string Archive), string> Extracted = [];
+    internal static bool Available => ConfiguredProject != null || ConfiguredArchive != null || Directory.Exists(LegacyProject);
+
+    internal static string ProjectDirectory(string root)
+    {
+        if (ConfiguredProject is { } folder)
+        {
+            if (!Path.IsPathFullyQualified(folder) || !File.Exists(Path.Combine(folder, "bluebox.project.json")))
+                throw new InvalidDataException("BLUEBOX_TEST_ATRI_PROJECT 须指向已有项目的绝对目录。");
+            return Path.GetFullPath(folder);
+        }
+        if (ConfiguredArchive is not { } archive) return LegacyProject;
+        if (!Path.IsPathFullyQualified(archive) || !File.Exists(archive) ||
+            !Path.GetFileName(archive).Equals("fgimage.xp3", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("BLUEBOX_TEST_ATRI_FGIMAGE 须指向已有 fgimage.xp3 的绝对路径。");
+
+        archive = Path.GetFullPath(archive);
+        string source = Path.GetDirectoryName(archive)!;
+        if (SafeFiles.Within(root, source)) throw new InvalidDataException("实包验收的临时目录不得位于游戏目录中。");
+        string project;
+        lock (Extracted)
+        {
+            if (!Extracted.TryGetValue((root, archive), out string? existing))
+            {
+                // Feed only the explicitly selected archive to the normal reader. Do not stage other game files.
+                var probe = Xp3Archive.Inspect(archive, 0);
+                if (probe.ContentEntries <= 0 || probe.RejectedEntries != 0)
+                    throw new InvalidDataException($"ATRI 立绘目录无法完整读取。{probe.Warning}");
+                var game = new GameCandidate
+                {
+                    Root = source, Title = "ATRI", EngineId = "kirikiri", Engine = "Kirikiri / XP3",
+                    Packages = [archive], EstimatedEntries = probe.ContentEntries, CanExtract = true,
+                    PackageCoverage = [new() { Source = Path.GetFileName(archive), Format = "XP3", DirectoryReadable = true,
+                        DirectoryEntries = probe.DirectoryEntries, ContentEntries = probe.ContentEntries }]
+                };
+                project = Path.Combine(root, "atri-portrait-fixture", Guid.NewGuid().ToString("N"));
+                var result = new ExtractionService().Extract(game, project, enableSemantic: false);
+                if (result.Assets.Count != probe.ContentEntries || result.Assets.Any(asset => asset.Error.Length > 0))
+                    throw new InvalidDataException($"ATRI 立绘资源未完整导出，实际 {result.Assets.Count}/{probe.ContentEntries} 项。");
+                Extracted.Add((root, archive), project);
+                Console.WriteLine($"ATRI REAL fgimage.xp3 entries={probe.ContentEntries} assets={result.Assets.Count}");
+            }
+            else project = existing;
+        }
+        return project;
+    }
+}
+
 internal static class Task039bPortraitPbdTests
 {
-    private const string AtriProject = @"D:\gal解包\06_测试软件输出\ATRI -My Dear Moments- v1.3_20261203_153110";
-
     internal static void Run(string root, Action<string, Action> test)
     {
         string work = Directory.CreateDirectory(Path.Combine(root, "task039b-portraits", Guid.NewGuid().ToString("N"))).FullName;
@@ -63,16 +115,18 @@ internal static class Task039bPortraitPbdTests
                 "带画布首行的 PSD JSON 没有反转到正确的绘制顺序。");
         });
 
-        if (!Directory.Exists(AtriProject))
+        if (!AtriPortraitFixture.Available)
         {
-            Console.WriteLine("SKIP TASK-039B ATRI 只读验收目录未挂载");
+            Console.WriteLine("SKIP TASK-039B ATRI 请配置 BLUEBOX_TEST_ATRI_PROJECT 或 BLUEBOX_TEST_ATRI_FGIMAGE。");
             return;
         }
 
         test("TASK-039B ATRI 原项目发现 45 组以上立绘并识别凜々花和アトリ", () =>
         {
+            string fixture = AtriPortraitFixture.ProjectDirectory(root);
+            Require(!SafeFiles.Within(work, fixture), "真实样本输出须使用独立临时目录。");
             var watch = Stopwatch.StartNew();
-            var project = ProjectRepository.Open(AtriProject);
+            var project = ProjectRepository.Open(fixture);
             long openMilliseconds = watch.ElapsedMilliseconds;
             watch.Restart();
             var sets = KirikiriStandParser.DiscoverInProject(project);

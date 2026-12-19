@@ -25,10 +25,17 @@ internal static partial class LegacyArchives
 
     private sealed record Ai5Entry(string Name,long Start,long Size);
 
+    internal static bool HasAi5DiscDirectory(ReadOnlySpan<byte> header,long length,Func<long,int,byte[]> read,
+        CancellationToken token)
+    {
+        if (header.Length < 4 || !Ai5ArchiveCandidate(header,length)) return false;
+        return FindAi5Directory((int)U32(header),length,read,token,ordered:true) != null;
+    }
+
     private static void ReadAi5Win(DirectoryReader reader)
     {
         int count=Count(reader.Dword(0));
-        var active=Exact(FieldArchiveProfiles.Value.Ai5,false)??Exact(Ai5Inferred(),true)??
+        var active=FindAi5Directory(count,reader.Length,(offset,size)=>reader.Read(offset,size),reader.Cancellation)??
             throw new InvalidDataException("AI5WIN 目录参数无法通过完整条目校验。");
         foreach(var row in active)
         {
@@ -36,32 +43,43 @@ internal static partial class LegacyArchives
             bool compressed=ext is ".mes" or ".lib" or ".a" or ".a6" or ".msk" or ".x";
             reader.Add(row.Name,row.Start,row.Size,compressed?Storage.Lzss:Storage.Plain);
         }
+    }
+
+    private static List<Ai5Entry>? FindAi5Directory(int count,long length,Func<long,int,byte[]> read,
+        CancellationToken token,bool ordered=false)
+    {
+        return Exact(FieldArchiveProfiles.Value.Ai5,false)??Exact(Ai5Inferred(),true);
 
         List<Ai5Entry>? Exact(IEnumerable<Ai5Scheme> schemes,bool confirmPayload)
         {
             List<Ai5Entry>? accepted=null;
             foreach(var scheme in schemes.Distinct())
             {
-                reader.Cancellation.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 int width=scheme.Width+8;
                 long minimum=4L+width*(long)count;
-                if(minimum>=reader.Length)continue;
-                var first=reader.Read(4,width);
+                if(minimum>=length || minimum-4>32*1024*1024)continue;
                 List<Ai5Entry> next;
                 try
                 {
-                    Ai5Record(first,scheme,minimum,reader.Length);
-                    if(count>1)Ai5Record(reader.Read(4+width,width),scheme,minimum,reader.Length);
-                    var table=reader.Read(4,checked((int)(minimum-4)));
+                    Ai5Record(read(4,width),scheme,minimum,length);
+                    if(count>1)Ai5Record(read(4+width,width),scheme,minimum,length);
+                    var table=read(4,checked((int)(minimum-4)));
                     next=new(count);
+                    var names=ordered ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+                    long end=minimum;
                     for(int i=0;i<count;i++)
                     {
-                        reader.Cancellation.ThrowIfCancellationRequested();
-                        next.Add(Ai5Record(table.AsSpan(i*width,width),scheme,minimum,reader.Length));
+                        token.ThrowIfCancellationRequested();
+                        var row=Ai5Record(table.AsSpan(i*width,width),scheme,minimum,length);
+                        if(names!=null)Check(row.Start>=end && names.Add(row.Name));
+                        end=row.Start+row.Size;
+                        next.Add(row);
                     }
                 }
                 catch(Exception e) when(e is InvalidDataException or System.Text.DecoderFallbackException or OverflowException){continue;}
-                if(confirmPayload && !FitsInferredAi5(reader,next,minimum))continue;
+                if(ordered && !next.Any(row=>row.Size>0))continue;
+                if(confirmPayload && !FitsInferredAi5(next,minimum,length,read,token))continue;
                 if(accepted!=null && !accepted.SequenceEqual(next))
                     throw new InvalidDataException("AI5WIN 发现多个成立的目录，资源名称和范围待核。");
                 accepted=next;
@@ -76,11 +94,12 @@ internal static partial class LegacyArchives
             {
                 int width=name+8;
                 uint first=checked((uint)(4L+count*width));
-                if(first>=reader.Length)continue;
-                byte nameKey=(byte)reader.Byte(3L+name);
-                uint size=reader.Dword(4+name),start=reader.Dword(8+name)^first;
-                uint second=reader.Dword(2L*width)^start;
-                if(second<=first || second>=reader.Length)continue;
+                if(first>=length)continue;
+                var firstRow=read(4,width);
+                byte nameKey=firstRow[name-1];
+                uint size=U32(firstRow.AsSpan(name)),start=U32(firstRow.AsSpan(name+4))^first;
+                uint second=U32(read(2L*width,4))^start;
+                if(second<=first || second>=length)continue;
                 uint sizeKey=(second-first)^size;
                 if(start==0 || sizeKey==0)continue;
                 yield return new(name,nameKey,sizeKey,start);
@@ -88,21 +107,22 @@ internal static partial class LegacyArchives
         }
     }
 
-    private static bool FitsInferredAi5(DirectoryReader reader,List<Ai5Entry> rows,long directoryEnd)
+    private static bool FitsInferredAi5(List<Ai5Entry> rows,long directoryEnd,long length,Func<long,int,byte[]> read,
+        CancellationToken token)
     {
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int matches=0,probed=0;
         long end=directoryEnd;
         foreach(var row in rows)
         {
-            reader.Cancellation.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
             if(row.Start!=end || row.Size<=0 || !names.Add(row.Name))return false;
             end+=row.Size;
             if(matches>=2 || probed>=32)continue;
             string ext=Path.GetExtension(row.Name).ToLowerInvariant();
             if(ext is not (".png" or ".wav" or ".ogg" or ".bmp" or ".jpg" or ".jpeg"))continue;
             probed++;
-            var prefix=reader.Read(row.Start,(int)Math.Min(row.Size,64));
+            var prefix=read(row.Start,(int)Math.Min(row.Size,64));
             bool same=ext switch
             {
                 ".wav"=>prefix.Length>=12 && At(prefix,"RIFF"u8) && At(prefix.AsSpan(8),"WAVE"u8) &&
@@ -114,7 +134,7 @@ internal static partial class LegacyArchives
             };
             if(same)matches++;
         }
-        return matches>=2 && end==reader.Length;
+        return matches>=2 && end==length;
     }
 
     private static Ai5Entry Ai5Record(ReadOnlySpan<byte> data,Ai5Scheme scheme,long start,long end)

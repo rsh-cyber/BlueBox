@@ -35,7 +35,6 @@ internal static partial class LegacyArchives
             case "PAQ/FORCE": ForcePaq(r); break;
             case "DAT/PAC": KeroPac(r); break;
             case "FLK": Liddell(r); break;
-            case "PAC/PLANTECH": SingleBitmap(r); break;
             case "BCD": case "DAT/MIRIS": ExternalText(r, tag); break;
             case "ARC/WITCH": Witch(r); break;
             case "DAT/yanepkEx": case "DAT/yanepkDx": Yaneurao(r, tag.EndsWith("Ex", StringComparison.Ordinal)); break;

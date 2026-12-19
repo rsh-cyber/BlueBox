@@ -8,6 +8,7 @@ internal static partial class CatalogArchives
     private static readonly Dictionary<string,string> Owners = new(StringComparer.Ordinal) {
         ["MPEG/BROCCOLI"]=MpegProgramStream.Owner,
         ["TGA"]=TargaImage.Owner,["AIFF"]=AiffAudio.Owner,
+        ["EPEG/AV"]="ArcFormats|GameRes.Formats.Softpal.EpegFormat",
         [PsbResources.Tag]=PsbResources.Owner,
         ["HZC/MULTI"]="ArcFormats|GameRes.Formats.FVP.HzcOpener",
         ["AFS"]="ArcFormats|GameRes.Formats.Cri.AfsOpener",
@@ -21,7 +22,9 @@ internal static partial class CatalogArchives
     private static readonly IReadOnlyDictionary<string,string> Registered = Owners
         .Concat(FixedDirectoryFormats.Readers).Concat(ScriptPayloads.Readers).Concat(WrappedPictures.Readers)
         .Concat(SplitArchiveTables.Readers).Concat(GameAudioPorts.Readers).Concat(OtherCatalogIndexes.Readers)
-        .Concat(PlainCatalogIndexes.Readers).Concat(CompanionArchives.Readers).Concat(LegacyAudio.Readers).Concat(LegacyArchives.Readers).ToDictionary(p=>p.Key,p=>p.Value);
+        .Concat(PlainCatalogIndexes.Readers).Concat(CompanionArchives.Readers).Concat(LegacyAudio.Readers)
+        .Concat(LegacyArchives.Readers.Where(pair => pair.Key != CabinetArchives.CabinetTag))
+        .Concat(ModernIndieCatalog.Owners).ToDictionary(p=>p.Key,p=>p.Value);
     private static string DisplayTag(string key)=>key switch {
         "KBM/ARCHIVE"=>"KBM","ARC/EDOIRE"=>"ARC",LegacyArchives.TlgQoiArchiveKey=>"TLG",LegacyArchives.MusicaPakArchive=>"PAK",
         "PAC/NEXAS"=>"PAC","ARD/ADVRUN"=>"ARD",Hg2Image.ArchiveKey=>"HG2","C24/FRAMES"=>"C24","C25/FRAMES"=>"C25","CP3/FRAMES"=>"CP3","CHR/TIGERMAN/FRAMES"=>"CHR/TIGERMAN",
@@ -32,13 +35,14 @@ internal static partial class CatalogArchives
 
     private static string FormatKind(string key) => key switch
     {
+        _ when ModernIndieCatalog.TryFormat(key, out var modern) => modern.Kind,
         _ when ScriptPayloads.Owner(key) != null => "script",
         _ when LegacyAudio.Owner(key) != null || GameAudioPorts.Owner(key) != null || key == "AIFF" => "audio",
         _ when WrappedPictures.Owner(key) != null || key is "TGA" or "HZC/MULTI" or PsbResources.Tag => "image",
         "MPEG/BROCCOLI" => "video",
         _ => "archive"
     };
-    internal static bool Handles(string format)=>Registered.ContainsKey(format);
+    internal static bool Handles(string format)=>format==DiscImages.ReaderKey || Registered.ContainsKey(format);
     internal static string SafeName(string name)
     {
         name=name.Replace('\\','/');
@@ -68,8 +72,10 @@ internal static partial class CatalogArchives
         }
     }
 
-    internal static bool Inspect(ScanInventory scan,ScanFile file,byte[] head,bool executableArchivesOnly=false)
+    internal static bool Inspect(ScanInventory scan,ScanFile file,byte[] head,bool executableArchivesOnly=false,
+        bool skipWindowsResources=false)
     {
+        if(ModernIndieCatalog.Inspect(scan,file,head))return true;
         var h=head.AsSpan();
         string? format=h.Length>=12 && h.StartsWith("FORM"u8) && h[8..12].SequenceEqual("AIFF"u8)?"AIFF":file.Extension==".tga"?"TGA":h.StartsWith("hzc1"u8)?"HZC/MULTI":h.StartsWith("AFS\0"u8)?"AFS":h.StartsWith("YKC0"u8)?"YKC":
             PsbResources.Matches(h,file.Extension)?PsbResources.Tag:
@@ -86,12 +92,15 @@ internal static partial class CatalogArchives
             alternatives=[..alternatives,audio];
         string? picture=WebpImages.IsCandidate(h,file.Extension)?WebpImages.Tag:WrappedPictures.Candidate(h,file.Extension,file.Length);
         if(picture!=null)alternatives=[..alternatives,picture];
-        if(ScriptPayloads.Candidate(h,file.Name) is {} script)alternatives=[..alternatives,script];
-        alternatives=[..alternatives,..LegacyArchives.Candidates(h,file)];
+        if(ScriptPayloads.Candidate(h,file.Name,file.Length) is {} script)alternatives=[..alternatives,script];
+        if(h.StartsWith("EPEG"u8))alternatives=[..alternatives,"EPEG/AV"];
+        alternatives=[..alternatives,..LegacyArchives.Candidates(h,file).Where(key => key != CabinetArchives.CabinetTag)];
         if(executableArchivesOnly)alternatives=alternatives.Where(tag=>LegacyArchives.IsWindowsResourceArchive(tag) || tag is "EVB" or "DXR").ToArray();
+        if(skipWindowsResources)alternatives=alternatives.Where(tag=>!LegacyArchives.IsWindowsResourceArchive(tag)).ToArray();
         if(alternatives.Length==0)return false;
         string source=Path.GetRelativePath(scan.Selected,file.Path);
         var valid=new List<(string Tag,string Owner,int Entries)>();
+        FormatFinding? unreadArchive=null;
         string? ismImage=null;
         foreach(string tag in alternatives)
         {
@@ -100,6 +109,11 @@ internal static partial class CatalogArchives
             {
                 using var stream=File.OpenRead(file.Path);
                 int count;
+                if(tag=="EPEG/AV"){
+                    count=SoftpalEpeg.Inspect(stream,scan.Token);
+                    if(count>1)valid.Add((tag,owner,count));
+                    continue;
+                }
                 if(LegacyArchives.Owner(tag)!=null){
                     valid.Add((tag,owner,LegacyArchives.Inspect(stream,tag,scan.Token,tag=="PACK/QLIE"?scan.Selected:tag is "NOA" or "MCDAT/LightVN"?scan.Selected:tag is "CG/DESERT" or "GPK/STACK" or "PAK/AGSI" or "BDT"?scan.RootFor(file.Directory):tag is "BIN/HED" or "BIN/PAC" or "IAR" or "WAR/SAS5" or "WAR2/SAS5" or "GAR/SAS5" or "SEP5" or "MIP"?scan.Selected:file.Directory)));continue;
                 }
@@ -137,8 +151,12 @@ internal static partial class CatalogArchives
             }
             catch(Exception e) when(e is IOException or InvalidDataException or OverflowException or DecoderFallbackException or UnauthorizedAccessException)
             {
+                bool knownUnread=tag=="CPK" || tag=="BIN/HED" && HasElfHedSignature(scan,file);
+                if(knownUnread)
+                    unreadArchive??=new(){File=file,Format=DisplayTag(tag),ReaderKey=tag,Role="archive",Strong=true,
+                        Description="封包格式标识已确认，目录未通过验证",Warning=e.Message};
                 bool pcArchive=tag is "BOX" or "PCARC" or "NKPACK/NekoNovel" or "PidaV1" || tag=="DAT/GDP" && file.Extension==".gdp";
-                if(pcArchive || tag=="PP/ILLUSION" || tag is "LPK" or "LIBP" or "ALL/GIGA" || tag=="SWF" || tag=="EVB" && h.StartsWith("EVB\0"u8) || tag=="DXR" && file.Extension!=".exe" || tag is "IKURA/GDL" or "IDA" or "SERAPH/ARCH" or "MCDAT/LightVN" or "PAK/HyPack" || tag is "CSAF" or "WAR/1.0" or "WAR" or "DAT/GX4LIB" || tag=="GRP/ICE" && file.Extension==".grp" || tag is "BIN/DXLIB" or "PCF" or "PAK/EAGLS" || tag is "ARC/AZ" or "ARC/AZ/encrypted" or "ARC/AZ/ISAAC" or "DATA/Csystem" or "ARC/Cyberworks/2" || LegacyArchives.IsConsoleArchive(tag) || LegacyArchives.IsExtendedConsoleArchive(tag) ||
+                if(knownUnread || pcArchive || tag=="PP/ILLUSION" || tag is "LPK" or "LIBP" or "ALL/GIGA" or "FPK" || tag=="SWF" || tag=="EVB" && h.StartsWith("EVB\0"u8) || tag=="DXR" && file.Extension!=".exe" || tag is "IKURA/GDL" or "IDA" or "SERAPH/ARCH" or "MCDAT/LightVN" or "PAK/HyPack" || tag is "CSAF" or "WAR/1.0" or "WAR" or "DAT/GX4LIB" || tag=="GRP/ICE" && file.Extension==".grp" || tag is "BIN/DXLIB" or "PCF" or "PAK/EAGLS" || tag is "ARC/AZ" or "ARC/AZ/encrypted" or "ARC/AZ/ISAAC" or "DATA/Csystem" or "ARC/Cyberworks/2" || LegacyArchives.IsConsoleArchive(tag) || LegacyArchives.IsExtendedConsoleArchive(tag) ||
                     LegacyArchives.IsConsolePs2Archive(tag) || LegacyArchives.IsClassicDirectoryArchive(tag) ||
                     LegacyArchives.IsCatAndFrontWingArchive(tag) || LegacyArchives.IsDiscoveryLunePiasArchive(tag) ||
                     tag is "P00" or "FPD" or "PD/KAAS" or "DAT/vf" or "KOTORI/Xuse" or "WAG" or "KOE" or "VIDEO/LEAF" ||
@@ -162,6 +180,15 @@ internal static partial class CatalogArchives
                 valid.RemoveAt(single);
             }
         }
+        if(valid.Any(item=>item.Tag=="HIP" && valid.Any(archive=>archive.Tag=="HIP/ARC" && archive.Entries==1)))
+            PreferVerifiedContainer("HIP","HIP/ARC", "HIP 目录只包含一幅已校验图像");
+        else
+            PreferVerifiedContainer("HIP/ARC","HIP", "HIP 帧目录已核对");
+        PreferVerifiedContainer("DPNG/ARC","DPNG", "DPNG 分块目录已核对");
+        PreferVerifiedContainer("EPEG/AV","EPEG", "EPEG 的全部帧已核对");
+        PreferVerifiedContainer("EPEG/AV","EPG/AUDIO", "嵌入音轨由 EPEG 容器逐项提取");
+        PreferVerifiedContainer("ARC/ZENOS","ARC/RPM", "固定 16 字节名称的 Zenos 目录已核对");
+        PreferVerifiedContainer("PAC/PLANTECH/IMAGE","PAC/PLANTECH", "已验证内嵌位图的自上而下像素顺序");
         if(valid.Any(v=>v.Tag=="ERI/MULTI") && valid.Any(v=>v.Tag=="ERI"))
         {
             var individual=valid.Single(v=>v.Tag=="ERI");
@@ -215,6 +242,8 @@ internal static partial class CatalogArchives
         }
         if(valid.Count!=1)
         {
+            // Preserve directory failure evidence for coverage while allowing subsequent probes to claim the source.
+            if(valid.Count==0 && unreadArchive!=null)scan.Findings.Add(unreadArchive);
             foreach(var item in valid)
                 scan.Report.ReaderTrials.Add(new(source,item.Owner,"candidate","ambiguous-directory","多个读取器的目录同时成立","核对条目内容或同作索引"));
             return false;
@@ -231,7 +260,23 @@ internal static partial class CatalogArchives
             scan.Report.ReaderTrials.Add(new(source.Replace('\\','/')+"/"+ismImage,WrappedPictures.IsmPngOwner,"header-read","accepted",
                 "有效 ISA 条目的 PNG 文件头成立","按 ISA 图像规则核验颜色与透明度"));
         return true;
+
+        void PreferVerifiedContainer(string container, string covered, string note)
+        {
+            if (!valid.Any(item=>item.Tag==container)) return;
+            foreach (var item in valid.Where(item=>item.Tag==covered))
+                scan.Report.ReaderTrials.Add(new(source,item.Owner,"candidate","covered-by-container",note,"使用已核验的专用目录"));
+            valid.RemoveAll(item=>item.Tag==covered);
+        }
     }
+
+    private static bool HasElfHedSignature(ScanInventory scan,ScanFile file)
+    {
+        if(LegacyArchives.ElfHedIndex(file.Path) is not {} path)return false;
+        var sidecar=scan.DirectFiles(file.Directory).Find(source=>ScanInventory.Same(source.Path,path));
+        return sidecar!=null && scan.Read(sidecar,0,4).AsSpan().SequenceEqual("hed\0"u8);
+    }
+
     private static string? FirstIsmPng(FileStream input,List<IndexedCatalogArchive.Row> rows,CancellationToken token)
     {
         Span<byte> prefix=stackalloc byte[33];
@@ -262,9 +307,12 @@ internal static partial class CatalogArchives
         if(files.Count==0)throw new InvalidDataException("ZIP 没有文件条目");
         return files;
     }
-    internal static IEnumerable<ResourceSlice> Read(string path,string format,CancellationToken token,Action<string,string,string>? reject,string root)
+    internal static IEnumerable<ResourceSlice> Read(string path,string format,CancellationToken token,Action<string,string,string>? reject,string root,
+        IReadOnlyList<string>? approvedDiscCompanions = null,Action<string,string,string>? rejectMissingMember=null)
     {
-        if(LegacyArchives.Owner(format)!=null)return LegacyArchives.Read(path,format,token,reject,root);
+        if(format==DiscImages.ReaderKey)return DiscImages.Read(path,root,token,approvedDiscCompanions??[]);
+        if(ModernIndieCatalog.TryFormat(format,out _))return ModernIndieCatalog.Read(path,format,token,rejectMissingMember??reject,root);
+        if(LegacyArchives.Owner(format)!=null)return LegacyArchives.Read(path,format,token,rejectMissingMember??reject,root);
         if(LegacyAudio.Owner(format)!=null)return ReadLegacyAudio(path,format,token);
         if(ScriptPayloads.Owner(format)!=null)return ScriptPayloads.Read(path,format,token);
         if(WrappedPictures.Owner(format)!=null)return WrappedPictures.Read(path,format,token,root);
@@ -278,9 +326,10 @@ internal static partial class CatalogArchives
         }
         if(format=="MPEG/BROCCOLI") return MpegProgramStream.Read(path);
         if(format==PsbResources.Tag)return PsbResources.Read(path,token,reject);
+        if(format=="EPEG/AV")return SoftpalEpeg.ReadMembers(path,token);
         if(format=="HZC/MULTI")return HzcImage.ReadFrames(path,token);
-        if(format is "ZIP" or "AIR" or VnMakerFiles.ZipTag)return ReadZip(path,format,token,reject);
-        return IndexedCatalogArchive.Read(path,format,token,reject);
+        if(format is "ZIP" or "AIR" or VnMakerFiles.ZipTag)return ReadZip(path,format,token,rejectMissingMember??reject);
+        return IndexedCatalogArchive.Read(path,format,token,rejectMissingMember??reject);
     }
     private static IEnumerable<ResourceSlice> ReadLegacyAudio(string path,string format,CancellationToken token)
     {

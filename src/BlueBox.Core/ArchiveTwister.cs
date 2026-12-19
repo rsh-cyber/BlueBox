@@ -6,6 +6,20 @@ internal sealed class ArchiveTwister
     private readonly uint[] state=new uint[StateLength];
     private int next=StateLength;
 
+    private ArchiveTwister() { }
+
+    internal static ArchiveTwister FromMt19937Seed(uint seed)
+    {
+        var random = new ArchiveTwister();
+        random.state[0] = seed;
+        for (int i = 1; i < random.state.Length; i++)
+        {
+            seed = unchecked(1812433253u * (seed ^ (seed >> 30)) + (uint)i);
+            random.state[i] = seed;
+        }
+        return random;
+    }
+
     internal ArchiveTwister(uint seed)
     {
         for(int i=0;i<state.Length;i++)

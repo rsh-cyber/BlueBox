@@ -21,6 +21,13 @@ function FilesIn([string]$root) {
 
 $desktopRoot=(Resolve-Path -LiteralPath $Desktop).ProviderPath.TrimEnd('\')
 $cliRoot=(Resolve-Path -LiteralPath $Cli).ProviderPath.TrimEnd('\')
+# A blind build uses a dedicated core and catalog. Never merge it as a regular update.
+foreach($candidate in $desktopRoot,$cliRoot,$PortableFrom){
+    if($candidate -and ((Test-Path -LiteralPath (Join-Path $candidate 'BlueBox.blind-test')) -or
+        (Get-Item -LiteralPath $candidate -Force).Name -like '*-yi3-test-*')){
+        throw 'Blind package detected. Use scripts/blind/Update-Yi3.ps1.'
+    }
+}
 function Check-Parents([string]$root){
     for($parent=$root; $parent; $parent=[IO.Path]::GetDirectoryName($parent)){
         if(([IO.File]::GetAttributes($parent) -band [IO.FileAttributes]::ReparsePoint) -ne 0){
@@ -111,4 +118,6 @@ if($PortableFrom){
         }
     }
 }
+# Check the final files after preserving any portable models and before packaging or installation.
+& (Join-Path $PSScriptRoot 'Test-PortableIntegrity.ps1') -PackageRoot $desktopRoot | Out-Null
 [pscustomobject]@{sharedFiles=$identical;cliOnlyFiles=$additional.Count;desktopRuntimeFiles=@($desktopRuntimeFiles.ToArray());preservedFiles=$preserved;desktopStage=$desktopRoot}

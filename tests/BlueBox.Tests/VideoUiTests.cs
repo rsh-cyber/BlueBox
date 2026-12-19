@@ -39,7 +39,7 @@ internal static class VideoUiTests
                 Control<ListBox>("AssetList").SelectedItem = failed;
                 Click("BrowseVideoButton");
                 Require(window.CurrentPage == WorkspacePage.Videos && ReferenceEquals(videos.SelectedItem, failed) &&
-                    videos.Items.Count == 3 && info.Text.Contains("视频流损坏") && !play.IsEnabled && !save.IsEnabled &&
+                    videos.Items.Count == 3 && info.Text.Contains("视频流损坏") && info.Text.Contains("片尾.wmv") && !play.IsEnabled && !save.IsEnabled &&
                     Control<Button>("VideoRevealButton").IsEnabled, "资源页视频和失败原因未联动");
 
                 videos.SelectedItem = avi;

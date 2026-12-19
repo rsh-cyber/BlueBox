@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace BlueBox.Core;
 
@@ -12,22 +13,43 @@ internal static class AgentDecoder
     private const int MaxTlgBytes = 64 * 1024 * 1024;
     private const int MaxPngBytes = 128 * 1024 * 1024;
     private const int StandardHeaderBytes = 64;
+    internal const string LegacyPrefix = "legacy:";
+    internal static IReadOnlyList<string> MediaFormats { get; } =
+        Array.AsReadOnly(new[] { "png", "tlg", "pgd", "g00", "psb", "nwa", "fsb5", "webp" });
     private static readonly StringComparer Paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     private sealed record Audio(int Channels, int SampleRate, int? BitsPerSample, int SampleFrames);
-    private sealed record Payload(string Name, string Format, byte[] Content, int? Width = null, int? Height = null, Audio? Sound = null);
+    private sealed record Payload(string Name, string Format, byte[] Content, int? Width = null, int? Height = null, Audio? Sound = null,
+        string? HeadHex = null, string? DetectedFormat = null);
     internal sealed record Output(string RelativePath, string Format, int Bytes, string Sha256,
-        int? Width, int? Height, int? Channels, int? SampleRate, int? BitsPerSample, int? SampleFrames);
-
-    internal static AgentResult Decode(string input, string output, string format, CancellationToken token) =>
-        Decode(input, output, format, token, out _);
+        int? Width, int? Height, int? Channels, int? SampleRate, int? BitsPerSample, int? SampleFrames,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? HeadHex = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DetectedFormat = null);
 
     internal static AgentResult Decode(string input, string output, string format, CancellationToken token,
-        out IReadOnlyList<Output> outputs)
+        string? xorHex = null, int? expectedSize = null) =>
+        Decode(input, output, format, token, out _, xorHex, expectedSize);
+
+    internal static AgentResult Decode(string input, string output, string format, CancellationToken token,
+        out IReadOnlyList<Output> outputs, string? xorHex = null, int? expectedSize = null)
     {
-        format = format.ToLowerInvariant();
-        if (format is not ("auto" or "png" or "tlg" or "pgd" or "g00" or "psb" or "nwa" or "fsb5" or "webp"))
+        string? legacyTag = null;
+        if (format.StartsWith(LegacyPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            string requestedTag = format[LegacyPrefix.Length..];
+            legacyTag = LegacyPictures.CanonicalTag(requestedTag) ??
+                throw new ArgumentException("未登记的专用图像解码标识：" + requestedTag);
+            format = LegacyPrefix + legacyTag;
+        }
+        else format = format.ToLowerInvariant();
+        bool decompress = LegacyCompression.StreamCodecs.Contains(format, StringComparer.Ordinal);
+        if (!decompress && legacyTag == null && format != "auto" && !MediaFormats.Contains(format, StringComparer.Ordinal))
             throw new ArgumentException("不支持的解码格式：" + format);
+        if (!decompress && (xorHex != null || expectedSize.HasValue))
+            throw new ArgumentException("--xor-hex 和 --expected-size 仅适用于显式流解压格式。");
+        if (expectedSize is <= 0 or > LegacyCompression.MaxOutput)
+            throw new ArgumentException("--expected-size 必须为 1–134217728 字节。");
+        byte[] xorKey = ParseStreamKey(xorHex);
 
         string source = AgentPaths.Input(input, directory: false);
         string requested = AgentPaths.Output(output);
@@ -35,10 +57,18 @@ internal static class AgentDecoder
         AgentPaths.KeepReadOnly(source, destination);
         token.ThrowIfCancellationRequested();
         using var stream = File.OpenRead(source);
+        byte[]? legacyBytes = null;
         if (format == "auto")
         {
-            format = Detect(stream) ?? throw new InvalidDataException("文件头与结构不匹配支持的解码格式。");
-            if (format == "lz4") format = "psb";
+            string? detected = Detect(stream);
+            if (detected != null) format = detected == "lz4" ? "psb" : detected;
+            else
+            {
+                legacyBytes = Load(stream, LegacyPictures.MaxBytes, token);
+                legacyTag = LegacyCandidate(legacyBytes, Path.GetExtension(source).ToLowerInvariant()) ??
+                    throw new InvalidDataException("文件头与结构不匹配支持的解码格式。");
+                format = LegacyPrefix + legacyTag;
+            }
         }
 
         bool directory = Directory.Exists(destination) || Path.EndsInDirectorySeparator(requested) ||
@@ -49,7 +79,10 @@ internal static class AgentDecoder
         string root = directory ? destination : parent;
 
         var warnings = new List<string>();
-        using var decoded = DecodePayloads(stream, source, format, warnings, token).GetEnumerator();
+        var payloads = decompress ? DecodeCompressed(stream, source, format, xorKey, expectedSize, token) :
+            legacyTag != null ? DecodeLegacy(stream, source, legacyTag, legacyBytes, token) :
+            DecodePayloads(stream, source, format, warnings, token);
+        using var decoded = payloads.GetEnumerator();
         if (!Next(decoded))
             throw new InvalidDataException(warnings.FirstOrDefault() ?? "没有可验证的解码产物。");
 
@@ -77,7 +110,66 @@ internal static class AgentDecoder
         try { staged.Publish(root, source, directory, token); }
         finally { publication.ReleaseMutex(); }
         outputs = staged.Files;
-        return new(new { format, outputs }, warnings.Count == 0 ? 0 : 2, warnings);
+        return new(new { format, outputs, inputBytes = stream.Length }, warnings.Count == 0 ? 0 : 2, warnings);
+    }
+
+    private static byte[] ParseStreamKey(string? hex)
+    {
+        if (hex == null) return [];
+        if (hex.Length is < 2 or > 128 || hex.Length % 2 != 0)
+            throw new ArgumentException("--xor-hex 需要 1–64 字节的十六进制字符串。");
+        try { return LocalEngineArchiveReader.ParseHex(hex, "xorHex"); }
+        catch (InvalidDataException error) { throw new ArgumentException("--xor-hex 含非十六进制字符。", error); }
+    }
+
+    private static IEnumerable<Payload> DecodeLegacy(Stream input, string source, string tag, byte[]? bytes, CancellationToken token)
+    {
+        string fileName = Path.GetFileName(source);
+        PgdRaster raster = LegacyPictures.DecodeStandalone(bytes ?? Load(input, LegacyPictures.MaxBytes, token), tag, fileName, token);
+        yield return new(Path.ChangeExtension(fileName, ".png"), "png",
+            PgdPng.Encode(raster, LegacyPictures.MaxPixels, bottomUp: false, token), raster.Width, raster.Height);
+    }
+
+    private static IEnumerable<Payload> DecodeCompressed(Stream input, string source, string format, byte[] key,
+        int? expectedSize, CancellationToken token)
+    {
+        byte[] stored = Load(input, LegacyCompression.MaxOutput, token);
+        LocalEngineArchiveReader.ApplyXor(stored, key, token);
+        byte[] data = LegacyCompression.DecodeStream(stored, format, expectedSize, token);
+        string? detected = DetectExpanded(data);
+        string extension = detected switch
+        {
+            null => "bin",
+            "jpeg" => "jpg",
+            _ when detected.StartsWith(LegacyPrefix, StringComparison.Ordinal) => "bin",
+            _ => detected
+        };
+        yield return new(Path.GetFileNameWithoutExtension(source) + "." + extension,
+            extension == "jpg" ? "jpeg" : extension, data,
+            HeadHex: Convert.ToHexString(data.AsSpan(0, Math.Min(32, data.Length))), DetectedFormat: detected);
+    }
+
+    private static string? DetectExpanded(ReadOnlySpan<byte> data)
+    {
+        if (DetectFormat(data, data.Length) is { } known) return known;
+        if (data.Length >= 12 && data.StartsWith("RIFF"u8) && data[8..].StartsWith("WAVE"u8)) return "wav";
+        if (data.Length >= 27 && data.StartsWith("OggS\0"u8)) return "ogg";
+        if (data.StartsWith(new byte[] { 255, 216, 255 })) return "jpeg";
+        if (data.Length >= 14 && data.StartsWith("BM"u8) && I32(data, 2) == data.Length && I32(data, 6) == 0) return "bmp";
+        return data.Length <= LegacyPictures.MaxBytes && LegacyCandidate(data, "") is { } tag ? LegacyPrefix + tag : null;
+    }
+
+    private static string? LegacyCandidate(ReadOnlySpan<byte> data, string extension)
+    {
+        try
+        {
+            string? tag = LegacyPictures.Candidate(data, extension, data.Length);
+            return tag != null && LegacyPictures.Owner(tag) != null ? tag : null;
+        }
+        catch (Exception error) when (error is InvalidDataException or OverflowException or ArgumentOutOfRangeException or IndexOutOfRangeException)
+        {
+            return null;
+        }
     }
 
     private static bool Next(IEnumerator<Payload> decoded)
@@ -85,6 +177,39 @@ internal static class AgentDecoder
         try { return decoded.MoveNext(); }
         catch (Exception error) when (error is NotSupportedException or OverflowException or ArgumentOutOfRangeException or IndexOutOfRangeException)
         { throw new InvalidDataException("解码文件的内部格式或边界无效。" + error.Message, error); }
+    }
+
+    internal static object Rejection(string source, string requested, Exception error)
+    {
+        using var file = File.OpenRead(AgentPaths.Input(source, false));
+        long length = file.Length;
+        Span<byte> header = stackalloc byte[(int)Math.Min(StandardHeaderBytes, length)];
+        file.ReadExactly(header);
+        string? detected = DetectFormat(header, length);
+        var format = requested.ToLowerInvariant();
+        if (format == "auto") format = detected ?? "auto";
+        if (format.StartsWith(LegacyPrefix, StringComparison.Ordinal)) format = "legacy";
+        bool endedEarly = length == 0 || error is EndOfStreamException || error.InnerException is EndOfStreamException ||
+            detected switch
+            {
+                "png" => length < 45,
+                "webp" => length < 12 || (long)BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) + 8 > length,
+                "psb" => length < 14, "fsb5" => length < 60, "tlg" => length < 16, _ => false
+            };
+        bool mismatch = format == "auto" || MediaFormats.Contains(format) && detected != null &&
+            detected != format && !(detected == "lz4" && format == "psb") ||
+            (format is "png" or "webp" or "tlg" or "fsb5" && detected == null);
+        string reasonCode = endedEarly ? "input-truncated" : mismatch ? "format-mismatch" : "decoder-rejected";
+        // A present terminator is evidence of framing, not proof that the payload is valid.
+        bool framed = false;
+        if (detected == "png" && length >= 45)
+        {
+            Span<byte> tail = stackalloc byte[12];
+            file.Position = length - tail.Length;
+            file.ReadExactly(tail);
+            framed = tail[..8].SequenceEqual("\0\0\0\0IEND"u8);
+        }
+        return new { format, inputBytes = length, reasonCode, stage = "decode", framed };
     }
 
     internal static string? DetectFormat(ReadOnlySpan<byte> header, long length)
@@ -137,6 +262,49 @@ internal static class AgentDecoder
             2 => unpacked >= 4 + 8 * I32(header, 5) + 116,
             _ => false,
         };
+    }
+
+    internal static bool? VerifyStandaloneMedia(Stream input, string format, CancellationToken token, string? previewSha256 = null)
+    {
+        // Only these paths can fully decode a payload without opening companions or invoking tools.
+        return format switch
+        {
+            "tlg" => VerifiedRaster(TlgImage.Decode(Load(input, MaxTlgBytes, token), token), previewSha256),
+            "pgd" => VerifyPgd(Load(input, MaxPgdBytes, token)),
+            "g00" => VerifyG00(Load(input, SiglusImages.MaxInputBytes, token)),
+            "nwa" => VerifiedAudio(RealLiveNwa.Wave(Load(input, MaxNwaBytes, token), token)),
+            "fsb5" => VerifiedAudio(Fsb5Audio.Decode(Load(input, GameAudioPorts.Limit, token), token).Data),
+            _ => null
+        };
+
+        bool VerifiedRaster(PgdRaster raster, string? expectedSha256) =>
+            raster.Width > 0 && raster.Height > 0 && raster.Bgra.LongLength == (long)raster.Width * raster.Height * 4 &&
+            (expectedSha256 == null || StringComparer.OrdinalIgnoreCase.Equals(expectedSha256,
+                Convert.ToHexString(SHA256.HashData(PgdPng.Encode(raster, token)))));
+
+        bool? VerifyPgd(byte[] bytes)
+        {
+            if (bytes.AsSpan().StartsWith("PGD3"u8)) return null;
+            return VerifiedRaster(PgdDecoder.Decode(bytes, token: token), previewSha256);
+        }
+
+        bool VerifyG00(byte[] bytes)
+        {
+            string? expectedSha256 = previewSha256;
+            foreach (var frame in SiglusImages.DecodeFrames(bytes, token))
+            {
+                if (!VerifiedRaster(frame.Raster, expectedSha256)) return false;
+                expectedSha256 = null;
+            }
+            return true;
+        }
+
+        bool VerifiedAudio(byte[] bytes)
+        {
+            using var sound = new MemoryStream(bytes, writable: false);
+            string? digest = ScriptAudioProof.VerifiedDigest(sound, token);
+            return digest != null && (previewSha256 == null || StringComparer.OrdinalIgnoreCase.Equals(previewSha256, digest));
+        }
     }
 
     private static IEnumerable<Payload> DecodePayloads(Stream input, string path, string format, List<string> warnings, CancellationToken token)
@@ -214,8 +382,7 @@ internal static class AgentDecoder
 
     private static IEnumerable<Payload> DecodePsb(Stream input, string path, List<string> warnings, CancellationToken token)
     {
-        if (Path.GetExtension(path).Equals(".scn", StringComparison.OrdinalIgnoreCase) &&
-            PsbScenario.IsVerifiedScript(input, token))
+        if (PsbScenario.IsVerifiedScript(input, token))
         {
             yield return new(Path.GetFileName(path), "scn", Load(input, PsbScenario.MaxBytes, token));
             yield break;
@@ -303,7 +470,7 @@ internal static class AgentDecoder
             }
             Files.Add(new(relative, payload.Format, payload.Content.Length, Convert.ToHexString(SHA256.HashData(payload.Content)),
                 payload.Width, payload.Height, payload.Sound?.Channels, payload.Sound?.SampleRate,
-                payload.Sound?.BitsPerSample, payload.Sound?.SampleFrames));
+                payload.Sound?.BitsPerSample, payload.Sound?.SampleFrames, payload.HeadHex, payload.DetectedFormat));
         }
 
         internal void Publish(string root, string source, bool directory, CancellationToken token)

@@ -91,6 +91,8 @@ public partial class MainWindow
         internal readonly CancellationTokenSource Cancellation = new();
         internal volatile BatchTranslationSession? Batch;
         internal volatile BatchTranslationProgress? Progress;
+        internal DialogueLine? CompletedLine;
+        internal bool NoRetryNeeded;
 
         internal void Start(DialogueLine line) => _activeLines.TryAdd(line.Id, new StringBuilder());
 
@@ -144,7 +146,7 @@ public partial class MainWindow
     private int _auxFilteredCount;
     private int[] _auxScopeCounts = [0, 0, 0];
     private (string Language, int Checked, int Filtered, int Total, int Translated)? _auxBatchSummary;
-    private IReadOnlyList<DialogueLine> _auxFailedLines = [];
+    private IReadOnlyList<FailedTranslation> _auxFailedLines = [];
     private BatchTranslationProgress? _auxLastProgress;
     private string _auxMessage = "";
 
@@ -334,7 +336,7 @@ public partial class MainWindow
             _auxBatchSummary = summary;
             int untranslatedCount = Math.Max(0, summary.Total - summary.Translated);
             AuxBatchSelectionSummary.Text =
-                $"已勾选 {summary.Checked:N0} 条 · 当前筛选列表 {summary.Filtered:N0} 条 · 全部原文 {summary.Total:N0} 条（{reportedLanguage}已译 {summary.Translated:N0} 条 / 未译 {untranslatedCount:N0} 条）";
+                $"已勾选 {summary.Checked:N0} 条 · 当前筛选列表 {summary.Filtered:N0} 条 · 全项目原文 {summary.Total:N0} 条（跨版本，含更新补丁、外置语言与其他文本，排除仅补丁行）（{reportedLanguage}已译 {summary.Translated:N0} 条 / 未译 {untranslatedCount:N0} 条）";
         }
         AuxBatchCheckAllButton.IsEnabled = _auxOperation == null && !_busy && _auxFilteredCount > 0;
         AuxBatchCheckUntranslatedButton.IsEnabled = _auxOperation == null && !_busy && project.Ready && _auxFilteredCount > 0;
@@ -555,7 +557,7 @@ public partial class MainWindow
                 {
                     $"已勾选 ({checkedCount:N0} 条)",
                     $"当前筛选列表 ({_auxFilteredCount:N0} 条)",
-                    $"全部原文 ({total:N0} 条)"
+                    $"全项目原文 · 跨版本与来源 ({total:N0} 条)"
                 };
                 AuxBatchScopePicker.SelectedIndex = selectedScope;
             }
@@ -580,6 +582,7 @@ public partial class MainWindow
             var (settings, key, glossary) = await ReadAuxiliaryRequestSettingsAsync(
                 operation.Project.Project, operation.Language, operation.Cancellation.Token).ConfigureAwait(false);
             using var translator = TextTranslationEngine.CreateTranslator(settings, key);
+            glossary = await ReviewRequestAsync(operation, settings, glossary, [line]).ConfigureAwait(false);
             string? Confirmed(DialogueLine row) => operation.Project.FindText(row, operation.Language);
             var context = TextTranslationEngine.IsMachineTranslation(settings.PresetId)
                 ? []
@@ -588,6 +591,7 @@ public partial class MainWindow
             string translation = await translator.TranslateAsync(new(line.Original, line.Speaker, context, glossary),
                 delta => operation.Append(line, delta), operation.Cancellation.Token).ConfigureAwait(false);
             SaveAuxiliaryResult(operation, line, settings, translation);
+            operation.CompletedLine = line;
             return "辅助译文已保存。";
         });
     }
@@ -628,17 +632,46 @@ public partial class MainWindow
 
     private async void RetryAuxiliaryBatch(object sender, RoutedEventArgs e)
     {
-        if (CanStartAuxiliary()) await RunAuxiliaryBatchAsync(_auxFailedLines, BatchTranslationPolicy.OverwriteExisting);
+        if (!CanStartAuxiliary()) return;
+        var failures = _auxFailedLines;
+        var policy = AuxBatchPolicyPicker.SelectedIndex == 1 ? BatchTranslationPolicy.OverwriteExisting : BatchTranslationPolicy.SkipExisting;
+        await RunAuxiliaryBatchAsync(failures.Select(f => f.Line).ToArray(), policy, failures);
     }
 
-    private Task RunAuxiliaryBatchAsync(IReadOnlyList<DialogueLine> rows, BatchTranslationPolicy policy)
+    private Task RunAuxiliaryBatchAsync(IReadOnlyList<DialogueLine> rows, BatchTranslationPolicy policy,
+        IReadOnlyList<FailedTranslation>? failures = null)
     {
         if (rows.Count == 0) return Task.CompletedTask;
         return RunAuxiliaryOperationAsync(true, async operation =>
         {
+            var current = operation.Project.Store.Load();
+            if (current.Diagnostics.Count > 0)
+                throw new InvalidDataException($"辅助译文有 {current.Diagnostics.Count:N0} 条损坏记录，请先核对后再批量翻译。");
+            foreach (var line in rows)
+            {
+                operation.Cancellation.Token.ThrowIfCancellationRequested();
+                if (current.TryGet(line, operation.Language, out var entry))
+                {
+                    if (!operation.Project.TryGet(line, operation.Language, out var previous) || previous != entry)
+                        operation.Project.Update(entry);
+                }
+                else operation.Project.Remove(line, operation.Language);
+            }
+            if (failures != null)
+            {
+                rows = failures.Where(f => f.CanRetry(current, operation.Language, policy)).Select(f => f.Line).ToArray();
+                if (rows.Count == 0)
+                {
+                    operation.NoRetryNeeded = true;
+                    return "原文或译文已有变化，或已跳过已译项。本次未发出翻译请求。";
+                }
+            }
+            var pending = policy == BatchTranslationPolicy.OverwriteExisting ? rows :
+                rows.Where(line => !current.TryGet(line, operation.Language, out _)).ToArray();
             var (settings, key, glossary) = await ReadAuxiliaryRequestSettingsAsync(
                 operation.Project.Project, operation.Language, operation.Cancellation.Token).ConfigureAwait(false);
             using var translator = TextTranslationEngine.CreateTranslator(settings, key);
+            glossary = await ReviewRequestAsync(operation, settings, glossary, pending).ConfigureAwait(false);
             var batch = new BatchTranslationSession(operation.Project.Originals, rows, settings, translator,
                 line => operation.Project.FindText(line, operation.Language),
                 (line, text) => { SaveAuxiliaryResult(operation, line, settings, text); return Task.CompletedTask; },
@@ -732,11 +765,7 @@ public partial class MainWindow
         using var operation = new AuxiliaryOperation(project, _auxLanguage, batch);
         _auxOperation = operation;
         UpdateCoExtractActions();
-        if (batch)
-        {
-            _auxFailedLines = [];
-            _auxLastProgress = null;
-        }
+        if (batch) _auxLastProgress = null;
         _auxMessage = batch ? "正在准备批量翻译…" : "";
         _auxUpdateTimer!.Start();
         RefreshAuxiliaryTranslation();
@@ -753,10 +782,22 @@ public partial class MainWindow
         if (ReferenceEquals(project, _auxProject))
         {
             _auxMessage = message;
-            if (batch)
+            if (batch && operation.Language == _auxLanguage && operation.Batch != null)
             {
                 _auxLastProgress = operation.Progress;
-                _auxFailedLines = operation.Batch?.FailedItems.ToArray() ?? [];
+                _auxFailedLines = operation.Batch.FailedItems.Select(line =>
+                {
+                    project.TryGet(line, operation.Language, out var entry);
+                    return new FailedTranslation(line, line.Id, AuxiliaryTranslationStore.HashOriginal(line.Original),
+                        operation.Language, entry);
+                }).ToArray();
+            }
+            else if (operation.NoRetryNeeded) _auxFailedLines = [];
+            else if (operation.CompletedLine is { } translated)
+            {
+                _auxFailedLines = _auxFailedLines.Where(f => f.Id != translated.Id ||
+                    f.Language != operation.Language).ToArray();
+                if (_auxFailedLines.Count == 0) _auxLastProgress = null;
             }
         }
         RefreshAuxiliaryTranslation();

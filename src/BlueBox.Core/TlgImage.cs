@@ -19,7 +19,9 @@ public static partial class TlgImage
         asset.State=(image.Variant.Length==0?"TLG5":image.Variant)+" 已转 PNG";asset.MediaInspected=true;
     }
 
-    public static PgdRaster Decode(byte[] data,CancellationToken token=default)
+    public static PgdRaster Decode(byte[] data,CancellationToken token=default) => Decode(data,PgdDecoder.MaxPixels,token);
+
+    internal static PgdRaster Decode(byte[] data,int maxPixels,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         ReadOnlySpan<byte> raw=data;
@@ -40,12 +42,12 @@ public static partial class TlgImage
                 }
             }
         }
-        if(raw.StartsWith("TLG6.0\0raw\x1a"u8))return Decode6(raw[11..],token);
+        if(raw.StartsWith("TLG6.0\0raw\x1a"u8))return Decode6(raw[11..],maxPixels,token);
         if(!raw.StartsWith("TLG5.0\0raw\x1a"u8))throw new InvalidDataException("未识别的 TLG 原始图像标记。");
         var input=new Reader(raw[11..]);
         int channels=input.Byte(),width=input.Number(),height=input.Number(),blockHeight=input.Number();
         if(channels is not (3 or 4))throw new InvalidDataException($"不支持的 TLG5 通道数 {channels}。");
-        if(width is <1 or >32768 || height is <1 or >32768 || (long)width*height>PgdDecoder.MaxPixels || blockHeight<1)
+        if(width is <1 or >32768 || height is <1 or >32768 || (long)width*height>maxPixels || blockHeight<1)
             throw new InvalidDataException("TLG5 图像尺寸或分块高度无效。");
         int blocks=1+(height-1)/blockHeight;
         var lengths=new Reader(input.Take(4*blocks));

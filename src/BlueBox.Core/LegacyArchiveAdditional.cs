@@ -241,12 +241,6 @@ internal static partial class LegacyArchives
         }
     }
 
-    private static void SingleBitmap(DirectoryReader r)
-    {
-        Check(r.Dword(0)==0 && At(r.Read(8,2),"BM"u8) && r.Dword(4)==r.Dword(10) && r.Dword(4)==r.Length-8);
-        r.Add(r.Stem+".BMP",8,r.Length-8);
-    }
-
     private static void ExternalText(DirectoryReader r,string tag)
     {
         if (tag=="DAT/MIRIS")

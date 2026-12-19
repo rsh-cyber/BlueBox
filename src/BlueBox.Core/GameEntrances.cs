@@ -3,6 +3,71 @@ namespace BlueBox.Core;
 internal static class GameEntrances
 {
     private static readonly StringComparer Names=StringComparer.OrdinalIgnoreCase;
+
+    // Keep the original ordering for explicit --entrance indices. Only complete plans can be aliases.
+    internal static void MarkDuplicates(ScanResult report)
+    {
+        foreach (var game in report.Candidates) game.DuplicateOf = null;
+        if (report.Candidates.Count < 2 || report.Truncated || report.DepthLimited || report.ProbeLimited ||
+            report.SkippedDirectories != 0 || report.AccessFailures > 0 || report.SelectedDiscImage != null) return;
+        var primary = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < report.Candidates.Count; i++)
+        {
+            var game = report.Candidates[i];
+            if (!game.CanExtract || game.CanTrial || game.EngineId.Length == 0 ||
+                game.AdditionalEntrances.Count != 0 || game.DiscCompanions.Count != 0 || game.OpticalDiscs.Count != 0 ||
+                game.LocalEngineMatches.Count != 0 || game.SelectedDiscImage != null ||
+                game.Packages.Count + game.IndependentSources.Count == 0 ||
+                game.PackageCoverage.Any(row => row.DirectoryIsPartial || !row.DirectoryReadable && row.SourceRole == "primary"))
+                continue;
+            string plan;
+            try { plan = ReadingPlan(game); }
+            catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or NotSupportedException) { continue; }
+            if (primary.TryAdd(plan, i)) continue;
+            int index = primary[plan];
+            string root = report.Candidates[index].Root;
+            if (!RecentProject.SameRoot(root, game.Root) && (SafeFiles.Within(root, game.Root) || SafeFiles.Within(game.Root, root)))
+                game.DuplicateOf = index;
+        }
+    }
+
+    private static string ReadingPlan(GameCandidate game)
+    {
+        string PathKey(string source)
+        {
+            string full = Path.GetFullPath(source, game.Root);
+            if (!SafeFiles.Within(full, game.Root)) throw new InvalidDataException("入口来源超出目录。");
+            return OperatingSystem.IsWindows() ? full.ToUpperInvariant() : full;
+        }
+
+        var entries = new List<string>();
+        void AddSources(string role, IEnumerable<string> paths)
+        {
+            foreach (string path in paths) entries.Add(role + "\0" + PathKey(path));
+        }
+        AddSources("package", game.Packages);
+        AddSources("scenario", game.LooseScenarios);
+        AddSources("video", game.LooseVideos);
+        AddSources("signature", game.DetachedVideoSignatures);
+        AddSources("meta", game.MetaLooseSources);
+        AddSources("protected", game.ProtectedFiles);
+        AddSources("fallback", game.LocalArchiveSources);
+        foreach (var (path, reader) in game.PackageReaders) entries.Add($"reader\0{PathKey(path)}\0{reader}");
+        foreach (var (path, offset) in game.PackageOrigins) entries.Add($"offset\0{PathKey(path)}\0{offset}");
+        foreach (var (path, reader) in game.IndependentSources) entries.Add($"independent\0{PathKey(path)}\0{reader}");
+        foreach (var (path, role) in game.AuxiliarySources) entries.Add($"auxiliary\0{PathKey(path)}\0{role}");
+        foreach (var row in game.PackageCoverage)
+            entries.Add($"coverage\0{PathKey(row.Source)}\0{row.Format}\0{row.SourceRole}\0{row.DirectoryReadable}\0{row.DirectoryEntries}\0{row.ContentEntries}\0{row.RejectedEntries}");
+        foreach (var trial in game.ReaderTrials)
+            entries.Add($"trial\0{trial.Source}\0{trial.Reader}\0{trial.Result}\0{trial.Selection}");
+        entries.Sort(StringComparer.Ordinal);
+        return System.Text.Json.JsonSerializer.Serialize(new
+        {
+            game.EngineId, game.ResolutionTier, game.LocalEngineId, game.LocalEngineFallbackAllowed,
+            game.EstimatedEntries, entries
+        });
+    }
+
     internal static void Group(List<GameCandidate> games)
     {
         foreach(var group in games.Where(g=>g.CanExtract || g.EngineId=="kirikiri" && g.CanStart)
@@ -43,7 +108,8 @@ internal static class GameEntrances
     }
 
     internal static List<PackageCoverage> ExtractAdditional(GameCandidate main,ProjectSession parent,IProgress<WorkProgress>? progress,
-        CancellationToken token,bool enableSemantic,Func<GameCandidate,string,ProjectSession> extract,Action<AssetRecord> merge)
+        CancellationToken token,bool enableSemantic,Func<GameCandidate,string,ProjectSession> extract,Action<AssetRecord> merge,
+        List<LocalEngineMatch> localMatches)
     {
         var coverage=new List<PackageCoverage>();
         foreach(var entry in main.AdditionalEntrances){
@@ -63,6 +129,7 @@ internal static class GameEntrances
             PgdConversionService.Run(child,progress,token);
             ResourceGroups.Apply(child,token);
             coverage.AddRange(child.Document.PackageCoverage);
+            if (child.Document.LocalEngineMatches is { } matches) localMatches.AddRange(matches);
             if (entry.EngineId == "kirikiri")
             {
                 foreach (var (source, fingerprint) in child.Document.SourceFingerprints)
@@ -74,7 +141,8 @@ internal static class GameEntrances
             }
             foreach(var asset in child.Assets){
                 token.ThrowIfCancellationRequested();
-                asset.EntranceEngine=entry.EngineId;
+                if (asset.DiscEntrance is { } disc) asset.DiscEntrance = entry.EngineId + "/" + disc;
+                else asset.EntranceEngine=entry.EngineId;
                 if (asset.BrowseCategory != DynamicPortraitModels.Category)
                 {
                     asset.Category=asset.BrowseCategory;
@@ -106,9 +174,15 @@ internal static class GameEntrances
             string folder=ChildFolder(project.Root,id);
             if(!File.Exists(Path.Combine(folder,"bluebox.project.json")))continue;
             var child=ProjectRepository.Open(folder,token);
-            if(child.Document.CollapsedPatchScripts!=null)collapsed.UnionWith(child.Document.CollapsedPatchScripts);
-            foreach(var line in child.Lines)
+            var disc = project.Document.DiscSource == null && child.Document.DiscSource != null
+                ? new DiscProjectProjection(child, project.Root, id) : null;
+            if (child.Document.CollapsedPatchScripts != null)
+                collapsed.UnionWith(disc == null ? child.Document.CollapsedPatchScripts : child.Document.CollapsedPatchScripts.Select(disc.Source));
+            foreach(var original in child.Lines)
+            {
+                var line = disc == null ? original : disc.Line(original);
                 if(ids.Add(line.Id))rows.Add(line);
+            }
         }
         bool added=rows.Count!=project.Lines.Count;
         if(added)ScenarioText.Save(project,rows);

@@ -5,6 +5,9 @@ namespace BlueBox.Core;
 internal static class UpdateInstallPathPolicy
 {
     internal const int MaxDeletions = 4096;
+    private const string WorkerDirectory = "tools/co-worker";
+    private const string WorkerBinary = WorkerDirectory + "/BlueBox.CoWorker.x86.exe";
+    private const string WorkerReceipt = WorkerDirectory + "/source.json";
     private const int MaxPathDepth = 32;
     private static readonly Regex ShortName = new(@"~[0-9]+(?:[.]|\z)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly HashSet<string> RequiredFiles = new(StringComparer.OrdinalIgnoreCase)
@@ -12,7 +15,7 @@ internal static class UpdateInstallPathPolicy
         "BlueBox.exe", "BlueBox.dll", "BlueBox.Core.dll", "bluebox-cli.exe", "bluebox-cli.dll",
         "hostfxr.dll", "hostpolicy.dll", "coreclr.dll"
     };
-    internal static IReadOnlyList<string> ManagedDirectories { get; } = Array.AsReadOnly(new[] { "引擎库", "skill", "licenses" });
+    internal static IReadOnlyList<string> ManagedDirectories { get; } = Array.AsReadOnly(new[] { "引擎库", "工具库", "skill", "licenses" });
 
     internal static string[] NormalizeTools(IReadOnlyList<string>? values)
     {
@@ -63,6 +66,13 @@ internal static class UpdateInstallPathPolicy
     // Validate immutable locations and return whether the entry requires an authorization it lacks.
     internal static bool IsToolExcluded(string path, bool directory, IReadOnlyList<string> allowedTools)
     {
+        // This pair is shipped with the app. Existing clients only accept llama/ffmpeg/e5 tool flags.
+        if (IsWithin(path, WorkerDirectory))
+        {
+            if (directory ? path != WorkerDirectory : path is not (WorkerBinary or WorkerReceipt))
+                throw new InvalidDataException("共解辅助程序目录包含未知文件或路径：" + path);
+            return false;
+        }
         string? tool = IsWithin(path, "models/e5") ? "e5" : IsWithin(path, "tools/llama") ? "llama" :
             IsWithin(path, "tools/ffmpeg") ? "ffmpeg" : null;
 
@@ -75,6 +85,12 @@ internal static class UpdateInstallPathPolicy
             throw new InvalidDataException("更新不能以文件替换目录：" + path);
 
         return tool is not null && !allowedTools.Contains(tool, StringComparer.Ordinal);
+    }
+
+    internal static void ValidateWorkerPair(IReadOnlySet<string> paths)
+    {
+        if (paths.Contains(WorkerBinary) != paths.Contains(WorkerReceipt))
+            throw new InvalidDataException("共解辅助程序与来源清单必须成对更新或删除。");
     }
 
     internal static void ValidateDeletion(string path, IReadOnlyList<string> allowedTools)

@@ -149,41 +149,7 @@ internal static partial class LegacyArchives
 {
     private static void CabinetIndex(DirectoryReader r)
     {
-        var header=r.Read(0,36);
-        long total=U32(header.AsSpan(8));
-        long index=U32(header.AsSpan(16));
-        int folds=U16(header.AsSpan(26)),files=Count(U16(header.AsSpan(28))),flags=U16(header.AsSpan(30));
-        Check(total<=r.Length && total<=int.MaxValue && index>=36 && index<total &&
-            header[24]==3 && header[25]==1 && folds>0 && (flags&~4)==0);
-        long folder=36;
-        int extra=0;
-        if((flags&4)!=0)
-        {
-            byte[] reserve=r.Read(36,4);
-            folder=40+U16(reserve);extra=reserve[2];
-        }
-        Check(folder+folds*(8L+extra)<=index);
-        long dataStart=r.Length;
-        for(int i=0;i<folds;i++)
-        {
-            long head=folder+(8L+extra)*i,position=r.Dword(head);
-            Check(position>=index && position<=total-8 && (r.Word(head+6)&15)<=3);
-            dataStart=Math.Min(dataStart,position);
-        }
-        long expanded=0;
-        var ansi=WindowsCabinet.AnsiEncoding();
-        for(int i=0;i<files;i++)
-        {
-            Check(index+17<=dataStart);
-            byte[] row=r.Read(index,16);
-            int size=checked((int)U32(row)),ordinal=U16(row.AsSpan(8)),attrs=U16(row.AsSpan(14));
-            Check(ordinal<folds && (expanded+=size)<=LegacyCompression.MaxOutput);
-            byte[] raw=r.Read(index+16,(int)Math.Min(1025,dataStart-index-16));
-            int length=Array.IndexOf(raw,(byte)0);
-            Check(length>0);
-            string name=((attrs&0x80)!=0?Utf8:ansi).GetString(raw,0,length);
-            r.Add(name,index,16+length+1,Storage.CabinetEntry,size);
-            index+=16+length+1;
-        }
+        foreach (var member in CabinetArchives.Parse(r.SourceStream, r.Cancellation).Members)
+            r.Add(member.Name, member.RecordOffset, member.RecordLength, Storage.CabinetEntry, member.Size);
     }
 }

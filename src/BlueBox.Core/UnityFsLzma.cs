@@ -34,25 +34,115 @@ internal static class UnityFsLzma
         DecodeBlock(properties,ref decoder,length,offset,output,destination,token);
     }
 
+    internal static void DecodePackedTo(Stream input,long packedLength,ReadOnlySpan<byte> properties,long length,
+        Stream destination,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(packedLength<5 || properties.Length!=5)throw Bad("属性或数据流被截断。");
+        var decoder=new RangeDecoder(input,packedLength);
+        DecodeBlock(properties,ref decoder,length,0,Span<byte>.Empty,destination,token);
+    }
+
+    // LZMA2 restarts the range coder for each compressed chunk. Dictionary and model resets are independent.
+    // Chunk controls follow the LZMA SDK, C/Lzma2Dec.c (Igor Pavlov, public domain).
+    internal static void DecodeLzma2To(Stream input,long packedLength,byte dictionaryProperty,long length,
+        Stream destination,CancellationToken token)
+    {
+        if(dictionaryProperty>40 || length<0)throw Bad("LZMA2 字典属性无效。");
+        uint dictionary=dictionaryProperty==40?uint.MaxValue:(2u|(uint)(dictionaryProperty&1))<<(dictionaryProperty/2+11);
+        var window=new OutputWindow(Span<byte>.Empty,0,length,dictionary,destination);
+        var models=new DecoderModels();
+        int minimumControl=0xE0;
+        Span<byte> raw=stackalloc byte[8192];
+        long remaining=packedLength;
+        while(true)
+        {
+            token.ThrowIfCancellationRequested();
+            int control=ReadPackedByte(input,ref remaining);
+            if(control==0)
+            {
+                if(remaining!=0 || window.Position!=length)throw Bad("LZMA2 结束标记与声明长度不符。");
+                window.Flush();
+                return;
+            }
+            bool compressed=control>=0x80;
+            if(compressed)
+            {
+                if(control<minimumControl)throw Bad("LZMA2 未初始化字典、状态或属性。");
+                minimumControl=0;
+                if(control>=0xE0)window.ResetDictionary();
+            }
+            else if(control==1)
+            {
+                window.ResetDictionary();
+                minimumControl=0xC0;
+            }
+            else if(control!=2 || minimumControl==0xE0)
+                throw Bad("LZMA2 未压缩区块的控制字无效。");
+
+            int expandedSize=ReadPackedU16(input,ref remaining)+1;
+            if(compressed)expandedSize+=(control&0x1F)<<16;
+            if(expandedSize>length-window.Position)throw Bad("LZMA2 区块超出声明的展开长度。");
+            if(!compressed)
+            {
+                if(expandedSize>remaining)throw Bad("LZMA2 未压缩区块被截断。");
+                remaining-=expandedSize;
+                while(expandedSize>0)
+                {
+                    int count=Math.Min(raw.Length,expandedSize);
+                    input.ReadExactly(raw[..count]);
+                    foreach(byte value in raw[..count])window.Push(value);
+                    expandedSize-=count;
+                }
+                continue;
+            }
+
+            int packedSize=ReadPackedU16(input,ref remaining)+1;
+            if(control>=0xC0)
+            {
+                int property=ReadPackedByte(input,ref remaining);
+                if(property>=225 || property%9+property/9%5>4)throw Bad("LZMA2 区块属性无效。");
+                models.Reset(property);
+            }
+            else if(control>=0xA0)models.Reset(models.Property);
+
+            if(packedSize<5 || packedSize>remaining)throw Bad("LZMA2 压缩区块被截断。");
+            remaining-=packedSize;
+            var decoder=new RangeDecoder(input,packedSize);
+            long stop=window.Position+expandedSize;
+            DecodeChunk(ref window,decoder,models,stop,stop,allowsEndMarker:false,token);
+        }
+    }
+
+    private static int ReadPackedByte(Stream input,ref long remaining)
+    {
+        if(remaining<=0)throw Bad("LZMA2 数据被截断。");
+        int value=input.ReadByte();
+        if(value<0)throw Bad("LZMA2 数据被截断。");
+        remaining--;
+        return value;
+    }
+
+    private static int ReadPackedU16(Stream input,ref long remaining) =>
+        (ReadPackedByte(input,ref remaining)<<8)|ReadPackedByte(input,ref remaining);
+
     private static void DecodeBlock(scoped ReadOnlySpan<byte> properties,ref RangeDecoder decoder,long length,long offset,
         scoped Span<byte> output,Stream? destination,CancellationToken token)
     {
         if(properties[0]>=225)throw Bad("属性无效。");
         if(offset<0 || offset>length || output.Length>length-offset)throw Bad("切片超出展开范围。");
-        int literalBits=properties[0]%9,positionBits=properties[0]/9%5,matchPositionBits=properties[0]/45;
-        int positionMask=(1<<positionBits)-1,matchPositions=1<<matchPositionBits;
         uint dictionary=Math.Max(4096u,BinaryPrimitives.ReadUInt32LittleEndian(properties[1..]));
         long stop=destination==null?offset+output.Length:length;
         var window=new OutputWindow(output,offset,stop,dictionary,destination);
+        var models=new DecoderModels();
+        models.Reset(properties[0]);
+        DecodeChunk(ref window,decoder,models,length,stop,allowsEndMarker:true,token);
+        window.Flush();
+    }
 
-        ushort[] literals=Probabilities(768<<(literalBits+positionBits));
-        ushort[] matches=Probabilities(12*matchPositions),shortRepeats=Probabilities(12*matchPositions);
-        ushort[] repeats=Probabilities(12),repeatZero=Probabilities(12),repeatOne=Probabilities(12),repeatTwo=Probabilities(12);
-        ushort[] distanceSlots=Probabilities(4*64),nearDistances=Probabilities(114),distanceAlignment=Probabilities(16);
-        var matchLengths=new MatchLength(matchPositions);
-        var repeatLengths=new MatchLength(matchPositions);
-        int state=0;
-        uint distance=0,previous1=0,previous2=0,previous3=0;
+    private static void DecodeChunk(scoped ref OutputWindow window,scoped RangeDecoder decoder,DecoderModels models,
+        long length,long stop,bool allowsEndMarker,CancellationToken token)
+    {
         long nextCancellation=0;
 
         while(true)
@@ -64,76 +154,77 @@ internal static class UnityFsLzma
                 nextCancellation=at+65536;
             }
             if(at==stop && (stop<length || decoder.Finished))break;
+            if(at==stop && !allowsEndMarker)throw Bad("LZMA2 区块结束状态与声明长度不符。");
 
-            int matchPosition=(int)(at&(matchPositions-1));
-            int matchIndex=state*matchPositions+matchPosition;
-            if(decoder.Bit(matches,matchIndex)==0)
+            long contextPosition=window.DictionaryPosition;
+            int matchPosition=(int)(contextPosition&(models.MatchPositions-1));
+            int matchIndex=models.State*models.MatchPositions+matchPosition;
+            if(decoder.Bit(models.Matches,matchIndex)==0)
             {
                 if(at==stop)throw Bad("数据流超出声明的展开长度。");
-                int context=((int)(at&positionMask)<<literalBits)+(window.Previous>>(8-literalBits));
+                int context=((int)(contextPosition&models.PositionMask)<<models.LiteralBits)+(window.Previous>>(8-models.LiteralBits));
                 int model=768*context;
                 int node=1;
-                if(state>=7)
+                if(models.State>=7)
                 {
-                    int matchByte=window.Back(distance);
+                    int matchByte=window.Back(models.Distance);
                     for(int shift=7;shift>=0;shift--)
                     {
                         int matchBit=(matchByte>>shift)&1;
-                        int bit=decoder.Bit(literals,model+((1+matchBit)<<8)+node);
+                        int bit=decoder.Bit(models.Literals,model+((1+matchBit)<<8)+node);
                         node=(node<<1)|bit;
                         if(bit!=matchBit)break;
                     }
                 }
-                while(node<256)node=(node<<1)|decoder.Bit(literals,model+node);
+                while(node<256)node=(node<<1)|decoder.Bit(models.Literals,model+node);
                 window.Push((byte)(node-256));
-                state=state<4?0:state<10?state-3:state-6;
+                models.State=models.State<4?0:models.State<10?models.State-3:models.State-6;
                 continue;
             }
 
             int count;
-            if(decoder.Bit(repeats,state)==0)
+            if(decoder.Bit(models.Repeats,models.State)==0)
             {
-                int lengthCode=matchLengths.Read(ref decoder,matchPosition);
-                int slot=decoder.Tree(distanceSlots,64*Math.Min(lengthCode,3),6);
-                (previous3,previous2,previous1)=(previous2,previous1,distance);
-                distance=ReadDistance(ref decoder,slot,nearDistances,distanceAlignment);
-                if(distance==uint.MaxValue)
+                int lengthCode=models.MatchLengths.Read(ref decoder,matchPosition);
+                int slot=decoder.Tree(models.DistanceSlots,64*Math.Min(lengthCode,3),6);
+                (models.Previous3,models.Previous2,models.Previous1)=(models.Previous2,models.Previous1,models.Distance);
+                models.Distance=ReadDistance(ref decoder,slot,models.NearDistances,models.DistanceAlignment);
+                if(models.Distance==uint.MaxValue)
                 {
-                    if(at!=length || !decoder.Finished)throw Bad("结束标记与声明长度不符。");
+                    if(!allowsEndMarker || at!=length || !decoder.Finished)throw Bad("结束标记与声明长度不符。");
                     break;
                 }
                 count=lengthCode+2;
-                state=state<7?7:10;
+                models.State=models.State<7?7:10;
             }
             else
             {
-                bool mostRecent=decoder.Bit(repeatZero,state)==0;
-                if(mostRecent && decoder.Bit(shortRepeats,matchIndex)==0)
+                bool mostRecent=decoder.Bit(models.RepeatZero,models.State)==0;
+                if(mostRecent && decoder.Bit(models.ShortRepeats,matchIndex)==0)
                 {
                     count=1;
-                    state=state<7?9:11;
+                    models.State=models.State<7?9:11;
                 }
                 else
                 {
                     if(!mostRecent)
                     {
-                        uint selected=previous1;
-                        if(decoder.Bit(repeatOne,state)!=0)
+                        uint selected=models.Previous1;
+                        if(decoder.Bit(models.RepeatOne,models.State)!=0)
                         {
-                            selected=previous2;
-                            if(decoder.Bit(repeatTwo,state)!=0)(selected,previous3)=(previous3,previous2);
-                            previous2=previous1;
+                            selected=models.Previous2;
+                            if(decoder.Bit(models.RepeatTwo,models.State)!=0)(selected,models.Previous3)=(models.Previous3,models.Previous2);
+                            models.Previous2=models.Previous1;
                         }
-                        (previous1,distance)=(distance,selected);
+                        (models.Previous1,models.Distance)=(models.Distance,selected);
                     }
-                    count=repeatLengths.Read(ref decoder,matchPosition)+2;
-                    state=state<7?8:11;
+                    count=models.RepeatLengths.Read(ref decoder,matchPosition)+2;
+                    models.State=models.State<7?8:11;
                 }
             }
             if(count>length-at)throw Bad("回溯超出声明的展开长度。");
-            window.Copy(distance,(int)Math.Min(count,stop-at));
+            window.Copy(models.Distance,(int)Math.Min(count,stop-at));
         }
-        window.Flush();
     }
 
     private static uint ReadDistance(ref RangeDecoder decoder,int slot,ushort[] near,ushort[] align)
@@ -145,17 +236,58 @@ internal static class UnityFsLzma
         return distance+(decoder.Direct(extra-4)<<4)+decoder.ReversedTree(align,0,4);
     }
 
-    private static ushort[] Probabilities(int count)
+    private sealed class DecoderModels
     {
-        var result=new ushort[count];
-        Array.Fill(result,(ushort)1024);
-        return result;
+        internal int Property { get; private set; }
+        internal int LiteralBits { get; private set; }
+        internal int PositionMask { get; private set; }
+        internal int MatchPositions { get; private set; }
+        internal ushort[] Literals { get; private set; }=[];
+        internal readonly ushort[] Matches=new ushort[12*16],ShortRepeats=new ushort[12*16];
+        internal readonly ushort[] Repeats=new ushort[12],RepeatZero=new ushort[12],RepeatOne=new ushort[12],RepeatTwo=new ushort[12];
+        internal readonly ushort[] DistanceSlots=new ushort[4*64],NearDistances=new ushort[114],DistanceAlignment=new ushort[16];
+        internal readonly MatchLength MatchLengths=new(),RepeatLengths=new();
+        internal int State;
+        internal uint Distance,Previous1,Previous2,Previous3;
+
+        internal void Reset(int property)
+        {
+            Property=property;
+            LiteralBits=property%9;
+            int positionBits=property/9%5;
+            PositionMask=(1<<positionBits)-1;
+            MatchPositions=1<<(property/45);
+            int literalCount=768<<(LiteralBits+positionBits);
+            if(Literals.Length<literalCount)Literals=new ushort[literalCount];
+            Literals.AsSpan(0,literalCount).Fill(1024);
+            Matches.AsSpan(0,12*MatchPositions).Fill(1024);
+            ShortRepeats.AsSpan(0,12*MatchPositions).Fill(1024);
+            Array.Fill(Repeats,(ushort)1024);
+            Array.Fill(RepeatZero,(ushort)1024);
+            Array.Fill(RepeatOne,(ushort)1024);
+            Array.Fill(RepeatTwo,(ushort)1024);
+            Array.Fill(DistanceSlots,(ushort)1024);
+            Array.Fill(NearDistances,(ushort)1024);
+            Array.Fill(DistanceAlignment,(ushort)1024);
+            MatchLengths.Reset(MatchPositions);
+            RepeatLengths.Reset(MatchPositions);
+            State=0;
+            Distance=Previous1=Previous2=Previous3=0;
+        }
     }
 
-    private sealed class MatchLength(int positions)
+    private sealed class MatchLength
     {
-        private readonly ushort[] choice=Probabilities(2);
-        private readonly ushort[] low=Probabilities(8*positions),mid=Probabilities(8*positions),high=Probabilities(256);
+        private readonly ushort[] choice=new ushort[2];
+        private readonly ushort[] low=new ushort[8*16],mid=new ushort[8*16],high=new ushort[256];
+
+        internal void Reset(int positions)
+        {
+            Array.Fill(choice,(ushort)1024);
+            low.AsSpan(0,8*positions).Fill(1024);
+            mid.AsSpan(0,8*positions).Fill(1024);
+            Array.Fill(high,(ushort)1024);
+        }
 
         internal int Read(ref RangeDecoder decoder,int position)
         {
@@ -165,7 +297,7 @@ internal static class UnityFsLzma
         }
     }
 
-    private ref struct RangeDecoder
+    internal ref struct RangeDecoder
     {
         private readonly ReadOnlySpan<byte> bytes;
         private readonly Stream? stream;
@@ -284,8 +416,12 @@ internal static class UnityFsLzma
         private readonly Stream? destination;
         private int head;
         private int written;
+        private long dictionaryStart;
         internal long Position{get;private set;}
-        internal readonly byte Previous=>Position==0?(byte)0:Back(0);
+        internal readonly long DictionaryPosition=>Position-dictionaryStart;
+        internal readonly byte Previous=>DictionaryPosition==0?(byte)0:Back(0);
+
+        internal void ResetDictionary()=>dictionaryStart=Position;
 
         internal OutputWindow(Span<byte> output,long offset,long stop,uint dictionary,Stream? destination)
         {
@@ -342,7 +478,7 @@ internal static class UnityFsLzma
 
         private readonly int GetDistance(uint distance)
         {
-            if(distance>=Position || distance>=dictionary || (history!=null && distance>=history.Length))
+            if(distance>=DictionaryPosition || distance>=dictionary || (history!=null && distance>=history.Length))
                 throw Bad("回溯位置超出字典范围。");
             return (int)distance+1;
         }
@@ -355,5 +491,5 @@ internal static class UnityFsLzma
         }
     }
 
-    private static InvalidDataException Bad(string message)=>new("UnityFS LZMA "+message);
+    private static InvalidDataException Bad(string message)=>new("LZMA "+message);
 }

@@ -17,22 +17,24 @@ public static partial class PgdDecoder
             ?"PGD/TGA":null;
     }
 
-    private static PgdRaster DecodeClassic(byte[] file,string tag,CancellationToken token)
+    internal static PgdRaster DecodeClassic(byte[] file,string tag,CancellationToken token,int maxPixels=MaxPixels)
     {
         bool planes=tag=="PGD/11_C";
         int w=I32(file,planes?12:8),h=I32(file,planes?16:12);
         Dimensions(w,h);
+        ClassicCheck((long)w*h<=maxPixels);
         byte[] pixels;
         if(planes)
         {
             int count=w*h;
-            byte[] input=ClassicBlocks(file,32,4092,token);
+            byte[] input=ClassicBlocks(file,32,4092,4*count,token);
             ClassicCheck(input.Length==4*count);
             pixels=Interleave(input,count,[0,1,2,3],token);
         }
         else
         {
-            byte[] targa=tag=="PGD/TGA"?file[24..]:ClassicBlocks(file,28,3000,token);
+            byte[] targa=tag=="PGD/TGA"?file[24..]:ClassicBlocks(file,28,3000,4*maxPixels+65544,token);
+            ClassicCheck(targa.Length>=18 && U16(targa,12)==w && U16(targa,14)==h);
             var decoded=TargaImage.Decode(targa,token);
             ClassicCheck(decoded.Width==w && decoded.Height==h);
             pixels=decoded.Bgra;
@@ -52,11 +54,11 @@ public static partial class PgdDecoder
         return pixels;
     }
 
-    private static byte[] ClassicBlocks(byte[] input,int start,int lookBehind,CancellationToken token)
+    private static byte[] ClassicBlocks(byte[] input,int start,int lookBehind,int limit,CancellationToken token)
     {
         int size=I32(input,start),stored=I32(input,start+4);
         int src=start+8,dst=0;
-        ClassicCheck(size is >0 and <=MaxBytes && stored is >=0 && (long)src+stored<=input.Length);
+        ClassicCheck(size>0 && size<=limit && stored>=0 && (long)src+stored<=input.Length);
         var output=new byte[size];
         while(dst<output.Length)
         {

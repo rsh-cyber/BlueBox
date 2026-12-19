@@ -12,6 +12,7 @@ public sealed class TextParsingReport
     public int SameRecordJapanese { get; set; }
     public int NamedLines { get; set; }
     public int ConfirmedNarrationLines { get; set; }
+    public int UndeterminedSpeakerLines { get; set; }
     public int UnresolvedSpeakerLines { get; set; }
     public int DeclaredSpeakerLines { get; set; }
     public int VoiceCandidates { get; set; }
@@ -31,6 +32,7 @@ public sealed class TextParsingReport
 
 public static class ProjectTextService
 {
+    internal const string ParserUnavailableStatus = "文案解析未接入";
     public const int KagRevision=9;
     private const int NnnTextRevision=1;
     private static int? RequiredNativeScenarioRevision(string engine)=>engine switch
@@ -211,7 +213,7 @@ public static class ProjectTextService
             report.DisplayFragments=lines.Count; report.State=lines.Count>0?"partial":"unavailable";
             project.Document.TextSupport=report.State;project.Document.TextStatus=$"{lines.Count:N0} 段 CatScene 静态文案";
         }
-        else {report.Mode="未接入的脚本配置";project.Document.TextSupport="unavailable";project.Document.VoiceSupport="unavailable";project.Document.TextStatus="文案解析未接入";}
+        else {report.Mode="未接入的脚本配置";project.Document.TextSupport="unavailable";project.Document.VoiceSupport="unavailable";project.Document.TextStatus=ParserUnavailableStatus;}
         if(!hadNativeDialogue || report.Errors.Count==0)GameEntrances.MergeText(project,report,token);
         var saveVoiceSummary=buildVoiceIndex && report.Errors.Count==0?CrossEntranceVoiceIndex.Run(project,report,token):null;
         AppendTranslationStatus(project);
@@ -220,15 +222,19 @@ public static class ProjectTextService
         if(report.SameRecordJapanese>0)project.Document.TextStatus+=$"，{report.SameRecordJapanese:N0} 句附同条日文检索或朗读稿";
         if(report.PatchCandidateScripts>0)project.Document.TextStatus+=$"，{report.PatchCandidateScripts:N0} 份脚本的汉化对应待核对";
         report.NamedLines=project.Lines.Count(l=>l.Speaker.Length>0);report.VoiceCandidates=project.Lines.Count(l=>l.VoiceCandidatePath.Length>0);
-        if(project.Document.Engine is UnityGame.Engine or StaticScenarioFiles.Renpy or "Kirikiri / XP3")
+        if(project.Document.Engine is UnityGame.Engine or StaticScenarioFiles.Renpy or "Kirikiri / XP3" || staticProfile == StaticScenarioFiles.Musica)
         {
             var story = project.Lines.Where(line => line.IsStoryText && !line.PatchOnly).ToArray();
             report.NamedLines = story.Count(line => line.Speaker.Length > 0);
+            report.UndeterminedSpeakerLines = story.Count(line => line.Kind != "choice" && string.IsNullOrWhiteSpace(line.Speaker)
+                && line.SpeakerBindingStatus is not ("narrator" or "conflict" or "unresolved" or "missing"));
             report.ConfirmedNarrationLines = story.Count(line => line.SpeakerBindingStatus == "narrator");
             report.UnresolvedSpeakerLines = story.Count(line => line.SpeakerBindingStatus is "conflict" or "unresolved" or "missing");
             report.DeclaredSpeakerLines = story.Count(line => line.SpeakerBindingStatus == "unresolved" && line.DeclaredSpeaker is { Length: > 0 });
             int resolved = story.Count(line => line.SpeakerBindingStatus == "named" ||
                 project.Document.Engine == "Kirikiri / XP3" && line.SpeakerBindingStatus == null && line.Speaker.Length > 0);
+            if (report.UndeterminedSpeakerLines > 0)
+                project.Document.TextStatus += $"，{report.UndeterminedSpeakerLines:N0} 条说话人暂无可判定证据";
             if(resolved + report.ConfirmedNarrationLines + report.UnresolvedSpeakerLines > 0)
                 project.Document.TextStatus += $"，{resolved:N0} 条绑定说话人，{report.ConfirmedNarrationLines:N0} 条确认旁白，{report.UnresolvedSpeakerLines:N0} 条说话人待核";
             if (report.DeclaredSpeakerLines > 0)
@@ -242,6 +248,11 @@ public static class ProjectTextService
         RefreshStages(project);
         token.ThrowIfCancellationRequested();
         saveVoiceSummary?.Invoke();
+        if (project.Document.MountedDisc is { } disc)
+        {
+            report.Errors = report.Errors.Select(disc.Clean).ToList();
+            report.Pending = report.Pending.Select(disc.Clean).ToList();
+        }
         DataJson.Save(Path.Combine(diagnostics,"文案解析报告.json"),report);
         // Keep cancellation outside the dialogue and manifest commit.
         dialogue.Commit(() => DataJson.Save(project.ProjectFile,project.Document));

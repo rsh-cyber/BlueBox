@@ -114,8 +114,23 @@ internal static class CoverageTests
                 window.DisplaySession(p);
                 var button=(Button)window.FindName("RecheckButton");
                 if(!button.IsEnabled || button.Visibility!=Visibility.Visible)throw new Exception("原生项目未显示复查入口。");
-                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                untilIdle(window);
+                int confirmations=0;
+                window.ConfirmLegacyRecheck=()=>++confirmations==2;
+                void ChooseResume(){
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var menu=button.ContextMenu!;
+                    if(!menu.IsOpen)throw new Exception("复查按钮未展开选择菜单。");
+                    var resume=menu.Items.OfType<MenuItem>().Single(item=>item.Tag as string=="resume");
+                    menu.IsOpen=false;
+                    resume.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    untilIdle(window);
+                }
+                string before=File.ReadAllText(p.ProjectFile);
+                ChooseResume();
+                if(confirmations!=1 || File.ReadAllText(p.ProjectFile)!=before || ProjectRepository.Open(output).Assets.Count!=0)
+                    throw new Exception("旧项目取消补提后内容已改变或未按要求确认。");
+                ChooseResume();
+                if(confirmations!=2)throw new Exception("旧项目二次补提没有再次确认。");
                 var saved=ProjectRepository.Open(output);
                 if(saved.Assets.Count!=1 || saved.Document.PackageCoverage.Single().Exported!=1 || window.CurrentSession?.Root!=output)
                     throw new Exception("按钮未在原项目落地复查结果。");

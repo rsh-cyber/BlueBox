@@ -8,7 +8,8 @@ internal sealed class CxExpression
     private delegate uint Formula(uint input);
     private readonly Formula[] formulas = new Formula[128];
 
-    internal CxExpression(uint[] control, byte[] prolog, byte[] odd, byte[] even)
+    internal CxExpression(uint[] control, byte[] prolog, byte[] odd, byte[] even,
+        Func<uint, Func<uint>>? createRandom = null)
     {
         ArgumentNullException.ThrowIfNull(control);
         if (control.Length != 1024)
@@ -18,7 +19,7 @@ internal sealed class CxExpression
         RequirePermutation(even, 8);
         uint[] values = Array.ConvertAll(control, static value => ~value);
         for (int seed = 0; seed < formulas.Length; seed++)
-            formulas[seed] = new Builder((uint)seed, values, prolog, odd, even).Build();
+            formulas[seed] = new Builder((uint)seed, values, prolog, odd, even, createRandom?.Invoke((uint)seed)).Build();
     }
 
     internal (uint Value, uint Positions) Evaluate(uint hash)
@@ -36,7 +37,7 @@ internal sealed class CxExpression
 
     private sealed class BudgetExceeded : Exception { }
 
-    private sealed class Builder(uint seed, uint[] table, byte[] leaves, byte[] pairs, byte[] singles)
+    private sealed class Builder(uint seed, uint[] table, byte[] leaves, byte[] pairs, byte[] singles, Func<uint>? random)
     {
         private uint state = seed;
         private int remaining;
@@ -66,6 +67,7 @@ internal sealed class CxExpression
 
         private uint Draw()
         {
+            if (random != null) return random();
             uint previous = state;
             state = unchecked(previous * 1103515245u + 12345u);
             return state ^ ((previous >> 16) | (previous << 16));

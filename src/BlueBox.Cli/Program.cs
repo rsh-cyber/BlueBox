@@ -8,14 +8,41 @@ namespace BlueBox.Cli;
 internal static class Program
 {
     internal sealed record ErrorDetail(string Type, string Message);
-    internal sealed record Envelope(int SchemaVersion, string Command, bool Ok, int ExitCode, object? Data,
-        IReadOnlyList<string> Warnings, ErrorDetail? Error);
+    internal sealed record Envelope(int SchemaVersion, string Command, bool Ok, int ExitCode,
+        [property: System.Text.Json.Serialization.JsonPropertyOrder(1)] object? Data,
+        [property: System.Text.Json.Serialization.JsonPropertyOrder(2)] IReadOnlyList<string> Warnings, ErrorDetail? Error)
+    {
+        public string AppVersion => AppUpdateService.CurrentVersion;
+        public int OmittedWarnings { get; init; }
+        public int WarningCount => Warnings.Count + OmittedWarnings;
+        public bool Partial => ExitCode == 2;
+        public IReadOnlyList<IntakeIssue> IssueSummary { get; init; } = [];
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? ReceiptId { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ManifestReceiptChain? ReceiptChain { get; init; }
+    }
 
     public static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args.FirstOrDefault() == UpdateManifestSigner.Argument)
             return UpdateManifestSigner.Run(args);
+
+        bool explicitReceipts = args.Contains("--receipts") || args.Contains("--recheck");
+        try { RoundControl.Configure(ref args); }
+        catch (Exception error)
+        {
+            if (args.Contains(AgentMcpCatalog.Argument, StringComparer.Ordinal))
+            {
+                Console.Error.WriteLine(error.Message);
+                return 1;
+            }
+            var failure = Failure(args.FirstOrDefault() ?? "", error);
+            using var stream = Console.OpenStandardOutput();
+            await stream.WriteAsync(Serialize(failure, false));
+            return failure.ExitCode;
+        }
 
         if (args.Contains(AgentMcpCatalog.Argument, StringComparer.Ordinal))
         {
@@ -27,7 +54,7 @@ internal static class Program
             using var input = Console.OpenStandardInput();
             using var output = Console.OpenStandardOutput();
             Console.SetOut(TextWriter.Null);
-            return await new McpServer(input, output, new AgentCommands(AppContext.BaseDirectory)).RunAsync();
+            return await new McpServer(input, output, new AgentCommands(BlindRoundPaths.DefaultState)).RunAsync();
         }
         bool pretty = args.Contains("--pretty", StringComparer.Ordinal);
         bool quiet = args.Contains("--quiet", StringComparer.Ordinal);
@@ -37,33 +64,61 @@ internal static class Program
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; cancellation.Cancel(); };
         Console.CancelKeyPress += cancel;
         Envelope envelope;
+        InvocationRecord? record = null;
+        CommandLine? parsed = null;
         try
         {
             var options = CommandLine.Parse(args, ref command);
-            var service = new AgentCommands(AppContext.BaseDirectory);
-            bool mutates = command is "extract" or "decode" or "organize" or "ingest" or "patch" or "rollback";
+            parsed = options;
+            if (command == "kirikiri inspect" && explicitReceipts)
+                throw new ArgumentException("发行版只读盘点不接受 --receipts 或 --recheck。");
+            RoundControl.CheckPaths(options);
+            record = InvocationRecord.Begin("cli", options);
+            string portableRoot = LocalEngineCli.ResolvePortableRoot(options);
+            var service = new AgentCommands(portableRoot);
+            bool mutates = options.IsLocalEngineManagement || command is "issue-proposal prepare" or "issue-proposal submit" or "issue-proposal revise" ||
+                command is "extract" or "decode" or "organize" or "ingest" or "patch" or "rollback" or "local-engine propose"
+                    or "telemetry clear" or "telemetry export" or "telemetry flush" or "project register";
             string? validatedReport = null;
             if (options.Get("--output-json") is {} path)
             {
-                validatedReport = AgentCommands.ReportDestination(path, mutates, options.Get("--output"), options.Input,
+                validatedReport = AgentCommands.ReportDestination(path, mutates,
+                    command == "telemetry export" ? options.Input : options.Get("--output"),
+                    options.IsLocalEngineManagement || options.IsTelemetry || command == "issue-proposal show" ? null : options.Input,
                     options.Get("--exclude-source-list"), options.Get("--reader-plan"), options.Get("--rules"),
-                    options.Get("--project"), options.Get("--manifest"), options.Get("--source-root"), options.Get("--patch"));
+                    options.Get("--project"), options.Get("--manifest"), options.Get("--source-root"), options.Get("--patch"),
+                    options.Get("--proposal"));
                 if (command != "workspace")
                 {
                     service.CheckPortableReportTarget(validatedReport);
-                    if (!mutates) report = validatedReport;
+                    if (!portableRoot.Equals(AppContext.BaseDirectory, StringComparison.Ordinal))
+                        new AgentCommands(AppContext.BaseDirectory).CheckPortableReportTarget(validatedReport);
+                    if (options.IsLocalEngine || options.IsTelemetry) LocalEngineCli.CheckSettingsReport(options, validatedReport);
+                    if (!mutates && command != "kirikiri inspect") report = validatedReport;
                 }
             }
-            var result = await Execute(service, options, validatedReport, quiet ? null : new StderrProgress(), cancellation.Token);
+            var result = await Execute(service, options, validatedReport, quiet ? null : new StderrProgress(record), cancellation.Token,
+                managementRoot: portableRoot);
             report = validatedReport;
-            envelope = new(1, command, true, result.ExitCode, result.Data, result.Warnings ?? [], null);
+            if (options.Has("implicit-inspect"))
+                result = result with { Warnings = [.. result.Warnings ?? [], "已按只读模式执行。建议脚本显式使用 voice-align <项目> --mode inspect。"] };
+            envelope = ResultEnvelope(command, result, options.Has("--summary"));
         }
         catch (Exception error)
         {
             envelope = Failure(command, error);
+            bool failedInventory = command == "kirikiri" || command.StartsWith("kirikiri ", StringComparison.Ordinal) ||
+                (command.Length == 0 && args.Contains("kirikiri", StringComparer.Ordinal));
+            if (parsed == null && !failedInventory)
+            {
+                try { record = InvocationRecord.Begin("cli", null); }
+                catch (Exception logging) when (logging is IOException or UnauthorizedAccessException or ArgumentException)
+                { envelope = envelope with { Warnings = ["此次失败未能留证。"] }; }
+            }
         }
         finally { Console.CancelKeyPress -= cancel; }
 
+        if (record != null) envelope = record.Attach(envelope);
         byte[] bytes;
         try { bytes = Serialize(envelope, pretty); }
         catch (Exception error)
@@ -85,14 +140,25 @@ internal static class Program
                 bytes = Serialize(envelope, pretty);
             }
         }
-        if (!quiet && envelope.Error is {} issue) Console.Error.WriteLine(issue.Message);
+        if (!quiet && envelope.Error is {} issue)
+        {
+            Console.Error.WriteLine(issue.Message);
+            record?.Message(issue.Message);
+        }
+        if (record?.Finish(envelope, bytes) is {} warning)
+        {
+            envelope = envelope with { Warnings = [.. envelope.Warnings, warning] };
+            bytes = Serialize(envelope, pretty);
+        }
         using var stdout = Console.OpenStandardOutput();
         await stdout.WriteAsync(bytes);
         return envelope.ExitCode;
     }
 
     internal static Envelope Failure(string command, Exception error) =>
-        new(1, command, false, error is ArgumentException ? 1 : 3, null, [],
+        new(1, command, false, error is ArgumentException ? 1 : 3,
+            command == "local-engine propose" && error.Data["proposalReason"] is string reason
+                ? new { reasonCode = reason, guidance = error.Message } : command == "decode" ? error.Data["decodeEvidence"] : null, [],
             new(error.GetType().Name, error is OperationCanceledException ? "操作已取消。" : error.Message));
 
     private static byte[] Serialize(Envelope envelope, bool pretty)
@@ -103,36 +169,108 @@ internal static class Program
         return json;
     }
 
-    internal static async Task<AgentResult> Execute(AgentCommands service, CommandLine options, string? report,
-        IProgress<WorkProgress>? progress, CancellationToken token)
+    internal static Envelope ResultEnvelope(string command, AgentResult result, bool summary = false)
     {
+        ErrorDetail? error = result.FailureReason is { } reason
+            ? new ErrorDetail(reason, result.Warnings?.LastOrDefault() ?? "没有可用的提取结果。") : null;
+        IReadOnlyList<string> all = result.Warnings ?? [];
+        IReadOnlyList<string> visible = all;
+        if (summary && command is ("ingest" or "patch") && all.Count > 0)
+        {
+            var notices = (result.Issues ?? []).Take(Math.Min(all.Count, 12))
+                .Select(p => $"{p.Field} · {p.Count} 项 · {p.Message}").ToArray();
+            visible = notices.Length == 0 ? ["有待核事项，请查完整结果。"] : notices;
+        }
+        return new(1, command, error == null, result.ExitCode, result.Data, visible, error)
+            { IssueSummary = result.Issues ?? [], OmittedWarnings = all.Count - visible.Count };
+    }
+
+    internal static async Task<AgentResult> Execute(AgentCommands service, CommandLine options, string? report,
+        IProgress<WorkProgress>? progress, CancellationToken token, string? managementRoot = null,
+        CoTaskClient? coClient = null, string? pairingCode = null)
+    {
+        if (managementRoot == null) RoundControl.CheckPaths(options);
+        if (options.Name == "kirikiri inspect")
+        {
+            token.ThrowIfCancellationRequested();
+            var edition = KirikiriEditionInventory.Inspect(options.Input!, options.Has("--hash"), token);
+            token.ThrowIfCancellationRequested();
+            // Only enable an explicit report after both selected and resolved roots have been checked.
+            if (report != null) AgentCommands.ReportDestination(report, false, null, edition.ResolvedRoot);
+            return new AgentResult(edition, Warnings: edition.Warnings);
+        }
+        if (options.IsCoTask)
+        {
+            if (coClient == null || managementRoot != null)
+                throw new ArgumentException("共解任务仅支持由桌面发起后使用 MCP 关联。");
+            token.ThrowIfCancellationRequested();
+            var reply = await coClient.SendAsync(options.ToCoTask(), pairingCode, token);
+            var data = JsonSerializer.SerializeToElement(reply, CoTaskWire.Json);
+            return reply.Ok ? new AgentResult(data) :
+                new AgentResult(data, 3, [$"共解步骤未执行或未完成（{reply.Code}）。请查任务状态与停止条件。"])
+                { FailureReason = reply.Code };
+        }
+        using var writer = RoundControl.EnterOperation(options);
+        using var watch = options.Name == "probe" && options.Get("--mode") is "signatures" or "ranges" or "script" or "script-map"
+            ? new ExplorationBudget(token, progress) : null;
+        if (watch != null) { token = watch.Token; progress = watch; }
         string input = options.Input ?? "";
         string? exclude = options.Get("--exclude-source-list"), reader = options.Get("--reader-plan");
         var projectOptions = new ProjectCommandOptions(options.Get("--rules"), options.Has("--register"), options.Get("--settings-path"), report);
         return options.Name switch
         {
-            "capabilities" => service.Capabilities(),
+            "capabilities" => service.Capabilities(options.Has("--summary")),
+            "workspace" when RoundControl.ExternalStatement is { } statement => AgentEvidence.External(statement, RoundControl.ScriptFile, RoundControl.ManifestFile),
             "workspace" => service.Workspace(projectOptions.SettingsPath, report),
-            "db query" => service.Query(options.Get("--engine"), options.Get("--ext"), options.Get("--magic"), options.Has("--stats")),
+            "project register" => service.RegisterExistingProject(input, projectOptions.SettingsPath, report, token),
+            "db query" => service.Query(options.Get("--engine"), options.Get("--ext"), options.Get("--magic"), options.Has("--stats"), token),
             "rules export" => service.Rules(projectOptions.RulesPath, options.Get("--project")),
             "inspect" => service.Inspect(input, options.Number("--max-files") ?? 20_000, options.Number("--depth") ?? 10,
                 options.Has("--hash"), progress, token),
+            "probe" => service.Probe(input, options.Get("--mode")!, options.Get("--anchor") ?? "head",
+                options.LongNumber("--offset") ?? 0, options.Number("--length") ?? 256, options.Number("--scan-bytes") ?? 16 * 1024 * 1024,
+                options.Number("--max-hits") ?? 64, options.Number("--sample-bytes") ?? (options.Get("--mode")=="script" ? 4096 : 16 * 1024), options.Has("--struct-hint"), token, options.Get("--reference"),
+                new ProbeOptions(options.Get("--types"), options.Number("--total-bytes"), options.Get("--literal-hex"),
+                    options.Number("--strings-min"), options.Get("--source-id"), options.LongNumber("--detail-skip") ?? 0,
+                    options.Get("--source-root"), options.Get("--manifest"), options.Get("--select"), options.Has("--offset")), progress),
             "scan" => service.Scan(input, exclude, reader, progress, token),
             "extract" => await service.ExtractAsync(input, options.Get("--output")!, !options.Has("--no-compose"),
-                options.Number("--entrance"), exclude, reader, !options.Has("--no-semantic"), progress, token, projectOptions),
-            "decode" => service.Decode(input, options.Get("--output")!, options.Get("--format") ?? "auto", token),
-            "diagnose" => service.Diagnose(input, options.Number("--sample-limit") ?? 5, token),
+                options.Number("--entrance"), exclude, reader, !options.Has("--no-semantic"), progress, token, projectOptions, options.ExtractionPolicy),
+            "decode" => service.Decode(input, options.Get("--output")!, options.Get("--format") ?? "auto",
+                options.Get("--xor-hex"), options.Number("--expected-size"), token),
+            "diagnose" => service.Diagnose(input, options.Number("--sample-limit") ?? 5, token, options.Has("--summary"), options.Has("--media-only"), options.Has("--quick"), options.Has("--timings"), options.Number("--detail-skip") ?? 0),
             "organize" => service.Organize(input, options.Has("--parse-text"), progress, token, projectOptions),
             "ingest" => service.Ingest(input, options.Get("--output")!, options.Get("--manifest"), options.Get("--title"),
                 options.Get("--engine"), options.Get("--source-root"), !options.Has("--no-decode"), options.Has("--save-rules"),
-                projectOptions, progress, token),
-            "patch" => service.Patch(input, options.Get("--patch")!, !options.Has("--no-decode"), projectOptions, token),
+                projectOptions, progress, token, options.Has("--strict"), options.Get("--review-id"), options.Has("--summary")),
+            "patch" => service.Patch(input, options.Get("--patch")!, !options.Has("--no-decode"), projectOptions, token,
+                options.Has("--preflight"), options.Has("--summary")),
+            "voice-align" when options.Get("--mode") == "inspect" => service.VoiceAlignInspect(input,
+                options.Number("--sample-limit") ?? AgentCommands.DefaultVoiceAlignmentSamples, token),
+            "voice-align" when options.Get("--rule") is { } rule => service.VoiceAlignMatch(input, rule,
+                !options.Has("--apply"), options.Number("--sample-limit") ?? AgentCommands.DefaultVoiceAlignmentSamples, projectOptions, token),
+            "voice-align" => service.VoiceAlignMatch(input, options.VoiceRule,
+                !options.Has("--apply"), options.Number("--sample-limit") ?? AgentCommands.DefaultVoiceAlignmentSamples, projectOptions, token),
             "rollback" => service.Rollback(input, options.Get("--snapshot"), projectOptions, token),
+            "local-engine list" => service.LocalEngineList(token),
+            "tool-library list" or "tool-library search" or "tool-library manage" or "tool-library get" or "compatibility search"
+                => ToolLibraryCli.Execute(service, options, token),
+            "issue-proposal prepare" or "issue-proposal submit" or "issue-proposal list" or "issue-proposal show" or "issue-proposal revise"
+                => IssueProposalCli.Execute(service.IssueProposals, options, token),
+            "local-engine preflight" => LocalEngineCli.Preflight(options, token),
+            "local-engine dry-run" => service.DryRunLocalEngine(input,
+                options.Proposal ?? LocalEngineCli.ReadProposalFile(options.Get("--proposal")!, token, dryRun: true),
+                options.Number("--sample-limit") ?? 10, token),
+            "local-engine propose" => service.LocalEnginePropose(input, options.Get("--project")!,
+                options.Proposal ?? LocalEngineCli.ReadProposalFile(options.Get("--proposal")!, token), token),
+            "local-engine withdraw" => service.LocalEngineWithdraw(input, token),
+            _ when options.IsLocalEngineManagement && managementRoot != null => LocalEngineCli.Manage(managementRoot, options, token),
+            _ when options.IsTelemetry && managementRoot != null => await TelemetryCli.RunAsync(managementRoot, options, token),
             _ => throw new ArgumentException("未知命令。运行 capabilities 查看支持的操作。")
         };
     }
 
-    private sealed class StderrProgress : IProgress<WorkProgress>
+    private sealed class StderrProgress(InvocationRecord? record) : IProgress<WorkProgress>
     {
         private readonly Stopwatch interval = Stopwatch.StartNew();
         private readonly object gate = new();
@@ -145,9 +283,11 @@ internal static class Program
                 if (update.Stage == lastStage && interval.ElapsedMilliseconds < 1000) return;
                 lastStage = update.Stage;
                 interval.Restart();
-                Console.Error.WriteLine(update.Total > 0
+                string line = update.Total > 0
                     ? $"{update.Stage} {update.Current}/{update.Total} {update.Message}"
-                    : $"{update.Stage} {update.Message}");
+                    : $"{update.Stage} {update.Message}";
+                Console.Error.WriteLine(line);
+                record?.Message(line);
             }
         }
     }

@@ -371,9 +371,16 @@ internal static class Task029CliTests
         InvokeFromDirectory(path, Path.GetDirectoryName(path)!, args);
 
     internal static Invocation InvokeFromDirectory(string path, string workingDirectory, params string[] args)
+        => InvokeFromDirectory(path, workingDirectory, null, args);
+
+    internal static Invocation InvokeWithInput(string path, string input, params string[] args) =>
+        InvokeFromDirectory(path, Path.GetDirectoryName(path)!, input, args);
+
+    private static Invocation InvokeFromDirectory(string path, string workingDirectory, string? input, string[] args)
     {
         var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = workingDirectory };
+            RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = workingDirectory,
+            RedirectStandardInput = input != null };
         if (Environment.ProcessPath is { } host &&
             Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             start.Environment["DOTNET_ROOT"] = Path.GetDirectoryName(host);
@@ -382,6 +389,11 @@ internal static class Task029CliTests
         using var bytes = new MemoryStream();
         var stdout = process.StandardOutput.BaseStream.CopyToAsync(bytes);
         var stderr = process.StandardError.ReadToEndAsync();
+        if (input != null)
+        {
+            process.StandardInput.WriteLine(input);
+            process.StandardInput.Close();
+        }
         if (!process.WaitForExit(120_000))
         {
             process.Kill(entireProcessTree: true);

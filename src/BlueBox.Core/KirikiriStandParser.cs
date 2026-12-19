@@ -57,7 +57,11 @@ public static class KirikiriStandParser
         return ParseTable(path, encoding, images, new KirikiriStandCompanions(root), tableAsset, token);
     }
 
-    public static IReadOnlyList<KirikiriStandSet> DiscoverInProject(ProjectSession project, CancellationToken token = default)
+    public static IReadOnlyList<KirikiriStandSet> DiscoverInProject(ProjectSession project, CancellationToken token = default) =>
+        Discover(project, token, hostOnly: false);
+
+    internal static IReadOnlyList<KirikiriStandSet> Discover(ProjectSession project, CancellationToken token,
+        bool hostOnly, string? tableId = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         token.ThrowIfCancellationRequested();
@@ -72,7 +76,10 @@ public static class KirikiriStandParser
         foreach (var asset in project.Assets)
         {
             token.ThrowIfCancellationRequested();
-            if (Path.GetExtension(asset.RawPath).ToLowerInvariant() is not (".txt" or ".json" or ".pbd") ||
+            if (hostOnly && (asset.ExternalMediaFormat != "pbd" || asset.KirikiriStandMemberName == null ||
+                asset.SourceBinding is not { Kind: "member", SourceSha256.Length: 64 } ||
+                tableId != null && tableId != asset.Id)) continue;
+            if (asset.ExternalMediaFormat != "pbd" && Path.GetExtension(asset.RawPath).ToLowerInvariant() is not (".txt" or ".json" or ".pbd") ||
                 KirikiriStandImages.ProjectPath(root, asset.RawPath) is not { } path ||
                 Path.GetRelativePath(root, Path.GetDirectoryName(path)!).Split(Path.DirectorySeparatorChar).Any(ExcludedDirectories.Contains)) continue;
 
@@ -80,7 +87,7 @@ public static class KirikiriStandParser
             {
                 path = AgentPaths.Input(asset.RawPath, directory: false);
                 if (!visited.Add(path)) continue;
-                var entry = ParseTable(path, KirikiriStandEncoding.Auto, images, companions, asset, token);
+                var entry = ParseTable(path, KirikiriStandEncoding.Auto, images, companions, asset, token, hostOnly);
                 if (entry.Layers.Any(layer => layer.ImagePath != null)) entries.Add(entry);
             }
             catch (Exception ex) when (ex is ArgumentException or IOException or InvalidDataException or UnauthorizedAccessException)
@@ -94,16 +101,31 @@ public static class KirikiriStandParser
     }
 
     private static KirikiriStandSet ParseTable(string path, KirikiriStandEncoding encoding, KirikiriStandImages images,
-        KirikiriStandCompanions companions, AssetRecord? tableAsset, CancellationToken token)
+        KirikiriStandCompanions companions, AssetRecord? tableAsset, CancellationToken token, bool hostOnly = false)
     {
         string extension = Path.GetExtension(path).ToLowerInvariant();
-        bool binary = extension == ".pbd";
+        bool binary = extension == ".pbd" || tableAsset?.ExternalMediaFormat == "pbd";
+        string characterName = Path.GetFileNameWithoutExtension(path);
         KirikiriStandEncoding actualEncoding = KirikiriStandEncoding.Auto;
         StandTable table;
         if (binary)
         {
             var bytes = ReadTableBytes(path, KirikiriPbdReader.MaxInputBytes, token);
-            table = ReadBinaryRows(KirikiriPbdReader.Read(bytes, token), token);
+            if (tableAsset?.ExternalMediaFormat == "pbd" &&
+                !StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), tableAsset.Sha256))
+                throw new InvalidDataException("PBD 立绘表指纹已变化。");
+            var root = KirikiriPbdReader.Read(bytes, token);
+            table = ReadBinaryRows(root, token);
+            if (tableAsset?.ExternalMediaFormat == "pbd")
+            {
+                characterName = Path.GetFileNameWithoutExtension(tableAsset.KirikiriStandMemberName ?? tableAsset.Name);
+                var header = root is List<object?> { Count: > 0 } items ? items[0] : root;
+                if (header is Dictionary<string, object?> fields && fields.GetValueOrDefault("table_name") is string name &&
+                    Xp3HxNameResolver.IsSafePath(name) && !name.Contains('/') && !name.Contains('\\'))
+                    characterName = name.EndsWith(".pbd", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+                if (string.IsNullOrWhiteSpace(characterName))
+                    throw new InvalidDataException("匿名 PBD 缺少明确的立绘表名。");
+            }
         }
         else
         {
@@ -117,7 +139,6 @@ public static class KirikiriStandParser
         var rows = table.Rows;
         if (!rows.Any(row => row.Type == 0)) throw new InvalidDataException("未找到有效的立绘图层坐标。");
 
-        string characterName = Path.GetFileNameWithoutExtension(path);
         var groups = new Dictionary<string, KirikiriStandGroup>(StringComparer.Ordinal);
         if (rows.Any(row => row.Type == 0 && row.GroupId == RootGroupId))
             groups.Add(RootGroupId, new(RootGroupId, RootGroupName));
@@ -148,7 +169,8 @@ public static class KirikiriStandParser
         string? logicalFolder = binary && tableAsset != null ? Path.GetFileName(Path.GetDirectoryName(tableAsset.Name)) : null;
         var set = new KirikiriStandSet(characterName, path, actualEncoding, layers.ToArray(), groups.Values.ToArray(),
             KirikiriStandCompanions.FriendlyFolder(logicalFolder), CanvasWidth: table.CanvasWidth, CanvasHeight: table.CanvasHeight);
-        return companions.Enrich(set, token);
+        // Host recipes use the verified PBD only. Loose info files may still help manual editing.
+        return hostOnly ? set : companions.Enrich(set, token);
     }
 
     private static string GroupPath(KirikiriStandGroup group, Dictionary<string, KirikiriStandGroup> groups)
@@ -312,6 +334,12 @@ public static class KirikiriStandParser
                 foreach (var item in current.EnumerateArray()) AddRows(item, inheritedGroup);
             }
         }
+    }
+
+    internal static bool HasLayers(object? root, CancellationToken token)
+    {
+        try { return ReadBinaryRows(root, token).Rows.Any(row => row.Type == 0); }
+        catch (InvalidDataException) { return false; }
     }
 
     private static StandTable ReadBinaryRows(object? root, CancellationToken token)

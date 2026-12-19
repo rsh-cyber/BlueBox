@@ -1,2 +1,18 @@
 # The bundled model and tokenizer are fingerprinted as bytes.
 vendor/multilingual-e5-small-int8/** -text
+# Windows engine-library receipts hash the exact on-disk HTML bytes.
+docs/0.5.27_引擎库/*.html text eol=crlf
+
+# These Windows sources contain both LF and CRLF. Check spaces and tabs
+# before either line ending without converting the bytes on checkout.
+[attr]check-crlf whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+.gitattributes check-crlf
+skill/SKILL.md check-crlf
+skill/examples/workflows.md check-crlf
+src/BlueBox.Core/*.cs check-crlf
+src/BlueBox.Desktop/*.cs check-crlf
+src/BlueBox.Desktop/*.xaml check-crlf
+tests/BlueBox.Tests/*.cs check-crlf
+docs/0.5.27_使用说明.txt check-crlf
+infra/telemetry-worker/src/index.js check-crlf
+infra/telemetry-worker/test/worker.test.mjs check-crlf

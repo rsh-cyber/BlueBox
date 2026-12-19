@@ -40,7 +40,7 @@ public static class ResourceGroups
     public static EvidenceReviewReport Apply(ProjectSession project, CancellationToken token=default,
         IReadOnlyDictionary<string,string>? reviewChecks=null, OrganizeRules? rules=null)
     {
-        rules ??= OrganizeRules.Load(AppContext.BaseDirectory, project.Root);
+        rules ??= OrganizeRules.Load(BlindRoundPaths.DefaultState, project.Root);
         var scriptAudio = new ScriptAudioProof(project.Root, token);
         var browse = project.BrowseIndex;
         if (browse == null) scriptAudio.RecheckNativeLinks(project);
@@ -65,7 +65,8 @@ public static class ResourceGroups
             } catch(IOException){}
         }
         var scripts=project.Lines.Select(l=>l.SourceScript).Where(s=>s.Length>0).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var catalog=project.Document.Engine=="Kirikiri / XP3"?KirikiriAssets.Catalog(project,token):null;
+        bool kirikiri = project.Document.Engine is "Kirikiri / XP3" or "Kirikiri" or "kirikiri";
+        var catalog=kirikiri?KirikiriAssets.Catalog(project,token):null;
         var imageNames=catalog is null?null:project.Assets.Where(a=>a.Kind=="image").ToLookup(a=>Path.GetFileNameWithoutExtension(a.Name),StringComparer.OrdinalIgnoreCase);
         var referenced=project.Lines.SelectMany(l=>l.VoicePaths).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var readablePackages=project.Document.PackageCoverage.Where(p=>p.DirectoryReadable && !p.Temporary)
@@ -80,7 +81,8 @@ public static class ResourceGroups
             }
             var stem=Path.GetFileNameWithoutExtension(a.Name).ToUpperInvariant();
             var ext=Path.GetExtension(a.Name).ToLowerInvariant();
-            string[] parts=a.Package.Replace('\\','/').Split('/',StringSplitOptions.RemoveEmptyEntries);
+            string package = kirikiri && a.SourceBinding is { Source.Length: > 0 } binding ? binding.Source : a.Package;
+            string[] parts=package.Replace('\\','/').Split('/',StringSplitOptions.RemoveEmptyEntries);
             string top=parts.FirstOrDefault()?.ToLowerInvariant()??"";
             string pack=Path.GetFileNameWithoutExtension(top);
             string Prefix(string pattern)=>Regex.Match(stem,pattern,RegexOptions.CultureInvariant).Groups[1].Value;
@@ -94,13 +96,15 @@ public static class ResourceGroups
                     a.CategoryEvidence = galleryEvidence + (group.Length == 0 ? "" : " · G01 覆盖");
                 }
             }
-            if(project.Document.Engine is "Kirikiri / XP3" or "YU-RIS / YPF"){
+            if(kirikiri || project.Document.Engine=="YU-RIS / YPF"){
                 string[] folders=a.Name.Replace('\\','/').Split('/');
                 string source=Path.GetFileNameWithoutExtension(parts.LastOrDefault()??"");
-                var roles=folders.SkipLast(1).Reverse().Append(source).Select(s=>s.ToLowerInvariant());
+                var pathRoles = folders.SkipLast(1).Reverse();
+                var roles=(kirikiri && a.SourceBinding != null ? pathRoles.Prepend(source) : pathRoles.Append(source))
+                    .Select(s=>s.ToLowerInvariant());
                 foreach(string rawRole in roles){
                     string role=rawRole;
-                    if(project.Document.Engine=="Kirikiri / XP3"){
+                    if(kirikiri){
                         var scaled=Regex.Match(role,@"^(bgimage|fgimage|evimage)(?:720|1080|1440|2160)p?$");
                         if(scaled.Success)role=scaled.Groups[1].Value;
                         else if(Regex.IsMatch(role,@"^vol[0-9]+voice$"))role="voice";
@@ -112,9 +116,14 @@ public static class ResourceGroups
                         ("audio","bgm" or "music" or "sn")=>"音乐",("audio","se" or "sound")=>"音效",("audio","sysvoice")=>"系统语音",
                         ("script","scenario" or "bn")=>"剧情脚本",_=>""
                     };
-                    if(inferred.Length>0 && category!="分层图像"){category=inferred;break;}
+                    if(inferred.Length>0 && category is not ("分层图像" or "动画纹理" or "静态预览")){
+                        category=inferred;
+                        if (kirikiri && a.SourceBinding != null && rawRole.Equals(source, StringComparison.OrdinalIgnoreCase))
+                            a.CategoryEvidence = "来源包 " + package;
+                        break;
+                    }
                 }
-                if (project.Document.Engine == "Kirikiri / XP3")
+                if (kirikiri)
                 {
                     if (a.Category == "语音音量表")
                         (a.Kind, a.Category, category) = ("script", "脚本与文案", "脚本与文案");
@@ -238,9 +247,11 @@ public static class ResourceGroups
                 ?"LiveMaker":asset.EntranceEngine??project.Document.Engine;
             if(hasScenarioSources && asset.Kind is "image" or "audio" && scopedInventory!.LogicalName(asset)!=null)
             {
-                asset.BrowseCategory=asset.Kind=="image"?"其他图像":"其他音频";
+                string? musicaCategory = profile == StaticScenarioFiles.Musica && scopedInventory.IsArchiveAsset(asset)
+                    ? MusicaScenario.ArchiveCategory(asset) : null;
+                asset.BrowseCategory=musicaCategory ?? (asset.Kind=="image"?"其他图像":"其他音频");
                 asset.BrowseGroup="";
-                asset.CategoryEvidence="";
+                asset.CategoryEvidence=musicaCategory == null ? "" : "Musica PAZ 封包 " + asset.Package;
             }
             else asset.BrowseCategory=ApplyArchiveDirectory(asset,asset.BrowseCategory,engine,readablePackages);
             if (asset.Kind == "script" && asset.BrowseCategory == "剧情脚本" &&
@@ -271,10 +282,17 @@ public static class ResourceGroups
             }
         }
         if (profile == StaticScenarioFiles.Yuris) YurisAssetOverlay.Apply(project, scopedInventory!, token);
+        ILookup<string, AssetRecord>? cgSources = null;
         foreach (var asset in project.Assets)
         {
             token.ThrowIfCancellationRequested();
-            if (asset.MetaScriptDrops is { Count: > 0 } drops &&
+            if (DiscImages.IsAudioTrack(asset))
+            {
+                asset.BrowseCategory = "音乐";
+                asset.BrowseGroup = "";
+                asset.CategoryEvidence = "光盘 CD-DA 音轨 · PCM WAV";
+            }
+            else if (asset.MetaScriptDrops is { Count: > 0 } drops &&
                 MetaScriptDrops.Category(drops[0].Extension) is { Length: > 0 } category)
             {
                 asset.BrowseCategory = category;
@@ -298,6 +316,49 @@ public static class ResourceGroups
             else if (UnityResourceRoles.Classify(asset) is { } role)
                 (asset.BrowseCategory, asset.BrowseGroup, asset.CategoryEvidence) = role;
 
+            if (asset.ContentVerified == false)
+            {
+                // Extension, archive role and external hints cannot attest the enclosed code/text.
+                asset.BrowseCategory = asset.Category;
+                asset.BrowseGroup = "";
+                asset.CategoryEvidence = asset.State;
+                continue;
+            }
+            if (asset.Error.StartsWith("audio-decode-failed", StringComparison.Ordinal))
+            {
+                asset.BrowseCategory = "待解码资源";
+                asset.BrowseGroup = "";
+                asset.CategoryEvidence = asset.Error;
+                continue;
+            }
+            string? cgLabel = null;
+            if (kirikiri && asset.Kind == "image" && asset.DynamicPortraits is not { Count: > 0 })
+            {
+                if (asset.Category is "动画纹理" or "静态预览" or "分层图像" ||
+                    asset.SourceBinding?.Kind == "derived" && asset.Name.StartsWith("layers/", StringComparison.OrdinalIgnoreCase))
+                {
+                    asset.BrowseCategory = asset.Category is "动画纹理" or "静态预览" ? asset.Category : "分层图像";
+                    asset.BrowseGroup = "";
+                    asset.CategoryEvidence = "图层或动画预览，未确认为完整事件 CG";
+                    continue;
+                }
+                if (asset.SourceBinding?.Kind == "derived" && asset.Name.StartsWith("composed/", StringComparison.OrdinalIgnoreCase))
+                {
+                    cgSources ??= project.Assets.Where(a => a.SourceBinding?.Kind == "member")
+                        .ToLookup(a => a.Id, StringComparer.Ordinal);
+                    cgLabel = ProjectCgImageProof.VerifiedLabel(project, asset, cgSources);
+                    // The archive can independently establish a browse role (background,
+                    // portrait, event CG...). Only a verified canvas supplies a missing role.
+                    if (cgLabel != null && (asset.CgImageProof!.Resumed ||
+                        CoScriptVoiceStage.LayerFor(asset.SourceBinding.Source) == "patch"))
+                    {
+                        asset.BrowseCategory = "CG";
+                        asset.BrowseGroup = "";
+                    }
+                    cgLabel ??= "按来源包归类 · 外部或旧版合成图缺少可核对的逐图回执";
+                    asset.CategoryEvidence = cgLabel;
+                }
+            }
             string builtInCategory = asset.BrowseCategory;
             if (OrganizeRules.IsProtectedCategory(builtInCategory) || asset.DynamicPortraits is { Count: > 0 }) continue;
             if (asset.ExternalClassification is { } external && CanApplyExternalClassification(project, asset) &&
@@ -314,6 +375,7 @@ public static class ResourceGroups
                     ? "LiveMaker" : asset.EntranceEngine ?? project.Document.Engine;
                 rules.Apply(asset, engine, builtInCategory);
             }
+            if (cgLabel != null) asset.CategoryEvidence = cgLabel;
         }
         return review;
     }

@@ -22,7 +22,7 @@ internal static partial class Xp3CxGarbroProfiles
         Value[]? Items, ReadOnlyMemory<byte> Data) : Node;
     private sealed record ClassLayout(string Name, int Library, string[] Names, MemberType[] Types);
     private readonly record struct MemberType(byte Kind, byte Primitive = 0, string? Name = null);
-    private readonly record struct Value(byte Primitive, uint Data)
+    private readonly record struct Value(byte Primitive, ulong Data)
     {
         internal int Reference => Primitive == 0 ? unchecked((int)Data) : 0;
         internal bool IsNull => Primitive == 0 && Data == 0;
@@ -252,6 +252,9 @@ internal static partial class Xp3CxGarbroProfiles
                 case 8:
                 case 15:
                     return new(type, unchecked((uint)Int32()));
+                case 9:
+                case 16:
+                    return new(type, BinaryPrimitives.ReadUInt64LittleEndian(Take(8).Span));
                 case 3:
                 {
                     OperationStatus status = Rune.DecodeFromUtf8(payload.Span[cursor..], out Rune rune, out int consumed);

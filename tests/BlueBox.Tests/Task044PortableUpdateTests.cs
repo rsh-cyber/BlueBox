@@ -10,6 +10,8 @@ internal static class Task044PortableUpdateTests
 {
     private const string NewVersion = "0.5.28";
     private const string OldVersion = "0.5.27";
+    private const string Worker = "tools/co-worker/BlueBox.CoWorker.x86.exe";
+    private const string WorkerReceipt = "tools/co-worker/source.json";
     private static readonly (string Name, string Content)[] ApplicationFiles =
     [
         ("BlueBox.exe", "new-launcher"),
@@ -27,7 +29,8 @@ internal static class Task044PortableUpdateTests
                 "../escaped.dll", "/absolute.dll", "C:\\absolute.dll", "part/../escaped.dll",
                 "assets/x.dll:stream", "assets//x.dll", "assets/./x.dll", "assets/x.dll.",
                 "assets/NUL.dll", "Bluebox.dll", "BlueBox.dll/child.bin", "dAtA/settings.json",
-                "models/local.gguf", "tools/llama/llama-server.exe", "TOOLS/ffmpeg/ffmpeg.exe"
+                "models/local.gguf", "tools/llama/llama-server.exe", "TOOLS/ffmpeg/ffmpeg.exe",
+                Worker, WorkerReceipt, "tools/co-worker", "tools/co-worker/probe.dll"
             };
             foreach (var path in invalidPaths)
                 Reject(() => item.Prepare(item.Zip(ApplicationFiles.Append((path, "untrusted")))));
@@ -118,13 +121,15 @@ internal static class Task044PortableUpdateTests
                 ("models/e5/model.onnx", "shipped-onnx"),
                 ("tools/llama/llama-server.exe", "shipped-llama"),
                 ("tools/ffmpeg/ffmpeg.exe", "shipped-ffmpeg"),
-                ("tools/webp/dwebp.exe", "new-webp")
+                ("tools/webp/dwebp.exe", "new-webp"),
+                (Worker, "new-worker"),
+                (WorkerReceipt, "new-receipt")
             ];
             var wrapped = ApplicationFiles.Concat(assets)
                 .Select(file => ($"BlueBox-{NewVersion}-win-x64/{file.Name}", file.Content))
                 .Prepend(($"BlueBox-{NewVersion}-win-x64/", string.Empty));
             var update = item.Prepare(item.Zip(wrapped), full: true);
-            Require(update.FileCount == 4, "Protected files entered the installation plan.");
+            Require(update.FileCount == 6, "Protected files entered the installation plan.");
             Require(!Directory.Exists(Path.Combine(update.PayloadDirectory, "models")), "Protected files were extracted.");
             var runner = PortableUpdateApplier.StageInstallAndCreateRunner(update, 0, OldVersion);
             Require(File.ReadAllBytes(Path.Combine(item.Updates, "apply-update.ps1")).AsSpan().StartsWith(Encoding.UTF8.Preamble),
@@ -134,9 +139,11 @@ internal static class Task044PortableUpdateTests
             foreach (var (name, content) in ApplicationFiles)
                 item.CheckFile(name, content);
             item.CheckFile("tools/webp/dwebp.exe", "new-webp");
+            item.CheckFile(Worker, "new-worker");
+            item.CheckFile(WorkerReceipt, "new-receipt");
             item.CheckLocalAssets();
             var result = PortableUpdateApplier.ConsumeLastUpdateResult(item.Root);
-            Require(result is { Success: true, RolledBack: false, AppliedFileCount: 4, FromVersion: OldVersion, ToVersion: NewVersion },
+            Require(result is { Success: true, RolledBack: false, AppliedFileCount: 6, FromVersion: OldVersion, ToVersion: NewVersion },
                 "Success result was incorrect or missing.");
             Require(PortableUpdateApplier.ConsumeLastUpdateResult(item.Root) is null, "Result was shown twice.");
             item.CheckCleaned(update);
@@ -171,15 +178,28 @@ internal static class Task044PortableUpdateTests
             Require(PortableUpdateApplier.TryCreateRecoveryRunner(item.Root, 0, out var initiallyBusy) is null && !initiallyBusy,
                 "Fresh startup incorrectly entered recovery.");
             Require(!Directory.Exists(item.Updates), "Fresh startup wrote an updates directory.");
+            item.Write(Worker, "old-worker");
+            item.Write(WorkerReceipt, "old-receipt");
             var update = item.Prepare(item.Zip(ApplicationFiles.Append(("A-new/new.txt", "added"))
+                .Append((Worker, "new-worker")).Append((WorkerReceipt, "new-receipt"))
                 .Append(("zz-locked.dll", "new-last"))));
             item.Write("zz-locked.dll", "old-last");
             var runner = PortableUpdateApplier.StageInstallAndCreateRunner(update, 0, OldVersion);
             using (var locked = new FileStream(Path.Combine(item.Root, "zz-locked.dll"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             using (var process = Start(runner))
             {
-                Require(WaitFor(() => File.ReadAllText(Path.Combine(item.Root, "BlueBox.exe")) == "new-launcher", TimeSpan.FromSeconds(10)),
-                    "The interruption test never observed a replaced file.");
+                string receipt = Path.Combine(item.Root, WorkerReceipt);
+                Require(WaitFor(() =>
+                {
+                    try { return File.ReadAllText(receipt) == "new-receipt"; }
+                    catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33)
+                    {
+                        // The updater is still writing the fixture. Poll again for the complete replacement.
+                        return false;
+                    }
+                }, TimeSpan.FromSeconds(10)), "The interruption test never observed a replaced worker receipt.");
+                item.CheckFile(Worker, "new-worker");
+                item.CheckFile("BlueBox.exe", "new-launcher");
                 Require(PortableUpdateApplier.TryCreateRecoveryRunner(item.Root, 0, out var busy) is null && busy,
                     "An active updater handed out another recovery runner.");
                 process.Kill();
@@ -204,6 +224,8 @@ internal static class Task044PortableUpdateTests
             Require(retry is not null && !retryBusy, "Startup did not offer another recovery after the prior error was shown.");
             Require(Finish(Start(retry!)) == 0, "Interrupted update recovery failed.");
             item.CheckOriginalProgram();
+            item.CheckFile(Worker, "old-worker");
+            item.CheckFile(WorkerReceipt, "old-receipt");
             item.CheckFile("zz-locked.dll", "old-last");
             item.CheckLocalAssets();
             Require(!Directory.Exists(Path.Combine(item.Root, "A-new")), "Recovery left new update files.");

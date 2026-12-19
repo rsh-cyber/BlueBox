@@ -32,6 +32,8 @@ public partial class MainWindow
         VideoList.ItemsSource = videos;
         VideoSummary.Text = _session == null ? "先从资源库打开游戏项目，或在“提取资源”选择游戏文件夹。"
             : $"{_session.Document.Title}  ·  {videos?.Count ?? 0:N0} 个视频";
+        if (_browse is { UnconvertedAsfVideos: > 0 })
+            VideoSummary.Text += $"  ·  {_browse.UnconvertedAsfVideos:N0} 个 ASF/WMV 原件尚未转码";
         if (videos?.Count > 0) VideoList.SelectedIndex = 0;
         UpdateVideoSelection();
     }
@@ -57,6 +59,8 @@ public partial class MainWindow
     {
         if (!string.IsNullOrWhiteSpace(asset.VideoIssue)) return "";
         var mp4 = ExistingVideoFile(asset.VideoMp4, true);
+        if (asset.ExternalMediaFormat is "wmv" or "asf" && !Path.GetExtension(mp4).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
+            return "";
         if (!Path.GetExtension(mp4).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
             mp4 = ExistingVideoFile(asset.RawPath, false);
         return Path.GetExtension(mp4).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ? mp4 : "";
@@ -64,7 +68,10 @@ public partial class MainWindow
 
     private string VideoStatus(AssetRecord asset)
     {
-        if (!string.IsNullOrWhiteSpace(asset.VideoIssue)) return "未生成可播放的 MP4。\n" + asset.VideoIssue;
+        if (!string.IsNullOrWhiteSpace(asset.VideoIssue)) return "未生成可播放的 MP4。\n" + asset.VideoIssue +
+            (ExistingVideoFile(asset.RawPath, false).Length > 0
+                ? "\n原件位置　" + ExternalIntake.Relative(_session!.Root, asset.RawPath) + "\n可定位原件。重新转换前请核对源文件及时间轴。"
+                : "\n项目内找不到可用原件。");
         var playable = PlayableVideo(asset);
         if (playable.Length > 0)
         {
@@ -73,6 +80,9 @@ public partial class MainWindow
                 Path.GetRelativePath(_session!.Root, playable);
         }
         if (!string.IsNullOrWhiteSpace(asset.VideoMp4)) return "找不到已登记的 MP4 文件。";
+        if (asset.ExternalMediaFormat is "wmv" or "asf" && ExistingVideoFile(asset.RawPath, false).Length > 0)
+            return "ASF/WMV 原件尚未转码，无法直接预览。\n原件位置　" +
+                ExternalIntake.Relative(_session!.Root, asset.RawPath) + "\n" + IntakeFormatSummary.VideoHint;
         if (ExistingVideoFile(asset.RawPath, false).Length > 0)
             return "原格式视频可另存为 MP4。转换后可在系统播放器中打开导出的文件。";
         return "视频原文件缺失。";

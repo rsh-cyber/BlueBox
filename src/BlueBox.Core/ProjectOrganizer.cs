@@ -41,6 +41,8 @@ public static class ProjectOrganizer
             EmbeddedMultilingualText.LanguageDisplayName(language));
     private const string Marker=".bluebox-organizer";
     private const string CopyStatePrefix="asset:";
+    private const string ScriptSourcePrefix="script:";
+    private const string AnonymousScript="静态台词";
     private static readonly StringComparer Comparer=StringComparer.OrdinalIgnoreCase;
     private sealed record PriorCopy(string Output,string Sha256);
     private sealed record PriorAsset(string Id,string? Output,string? DynamicPortraitModel,string? Sha256,PriorCopy? RetainedGenerated);
@@ -63,9 +65,24 @@ public static class ProjectOrganizer
 
     public static OrganizationReport Run(ProjectSession project,IProgress<WorkProgress>? progress=null,CancellationToken token=default,
         IReadOnlyDictionary<string,string>? reviewChecks=null, OrganizeRules? rules=null, bool allowExternalMediaTools=true,
-        bool preserveCanonicalIndexes=false)
+        bool preserveCanonicalIndexes=false) =>
+        RunCore(project, progress, token, reviewChecks, rules, allowExternalMediaTools, preserveCanonicalIndexes);
+
+    internal static OrganizationReport RunCore(ProjectSession project, IProgress<WorkProgress>? progress, CancellationToken token,
+        IReadOnlyDictionary<string, string>? reviewChecks = null, OrganizeRules? rules = null, bool allowExternalMediaTools = true,
+        bool preserveCanonicalIndexes = false, Dictionary<string, string>? published = null, ProjectAssetAliases? aliases = null)
     {
         if(project.Document.Imported)throw new InvalidOperationException("此项目为只读导入。");
+        // A compensating patch rollback must not re-enter the failed commit phase.
+        var io = aliases == null ? null : CoCommitIo.Current;
+        io?.Phase("organize", 1);
+        int rowsWritten = 0, copyCount = 0;
+        void CheckRow()
+        {
+            if (++rowsWritten % 1024 == 0) io?.Check();
+        }
+        static bool Recoverable(Exception error) =>
+            (error is IOException or UnauthorizedAccessException or InvalidDataException) && !SafeFiles.FatalIntakeIo(error);
         using var mutation = ProjectMutationGate.Enter(project.Root, token);
         if (project.HasDeferredVoiceVerification)
         {
@@ -77,7 +94,7 @@ public static class ProjectOrganizer
         }
         ProjectMutationGate.VerifyCurrent(project);
 
-        rules ??= OrganizeRules.Load(AppContext.BaseDirectory, project.Root);
+        rules ??= OrganizeRules.Load(BlindRoundPaths.DefaultState, project.Root);
         var textViews = rules.TextViews;
         bool nativeUpgrades = allowExternalMediaTools && !preserveCanonicalIndexes && !CoExtractionProject.HasInstalledCoExtraction(project.Document);
 
@@ -121,6 +138,10 @@ public static class ProjectOrganizer
         var audio=new Dictionary<string,string>(Comparer);
         var externalVoiceIds=project.Document.CoExtraction==null ? new HashSet<string>(Comparer) :
             project.Lines.Select(line=>line.ExternalVoiceAssetId).OfType<string>().ToHashSet(Comparer);
+        if(project.Document.CoExtraction!=null)
+            foreach(var line in project.Lines)
+                if(line.AdditionalVoiceTracks is {Count:>0} tracks)
+                    foreach(var track in tracks) if(track?.AssetId is {Length:>0} id) externalVoiceIds.Add(id);
         var externalAudio=new Dictionary<string,(string Source,string Output)>(Comparer);
         var associatedAudio=project.Lines.SelectMany(line=>line.VoicePaths).ToHashSet(Comparer);
         associatedAudio.UnionWith(project.Lines.Select(line=>line.VoiceCandidatePath).Where(path=>path.Length>0));
@@ -141,9 +162,18 @@ public static class ProjectOrganizer
         string pendingPath=SafeFiles.Child(root,".generated.pending.json");CheckPath(root,pendingPath);
         var pending=new Dictionary<string,string>(Comparer);
         if(File.Exists(pendingPath)){
-            foreach(var item in DataJson.Load<Dictionary<string,string>>(pendingPath)){
+            var interrupted=DataJson.Load<Dictionary<string,string>>(pendingPath);
+            foreach(var item in interrupted){
+                if(item.Key.StartsWith(ScriptSourcePrefix,StringComparison.Ordinal))continue;
                 string file=SafeFiles.Child(root,item.Key);CheckPath(root,file);
-                if(File.Exists(file) && Comparer.Equals(SafeFiles.HashFile(file),item.Value))previous[item.Key]=item.Value;
+                if(File.Exists(file) && Comparer.Equals(SafeFiles.HashFile(file),item.Value)){
+                    string scriptKey=ScriptSourcePrefix+item.Key;
+                    // A legacy journal has no source identity. Reuse a state entry only for the same published bytes.
+                    string? source=interrupted.GetValueOrDefault(scriptKey);
+                    if(source==null && previous.TryGetValue(item.Key,out var priorHash) && Comparer.Equals(priorHash,item.Value))
+                        source=previous.GetValueOrDefault(scriptKey);
+                    RecordGenerated(previous,item.Key,item.Value,source);
+                }
             }
             CheckPath(root,state+".tmp");DataJson.Save(state,previous);
             File.Delete(pendingPath);
@@ -184,27 +214,54 @@ public static class ProjectOrganizer
                     previousPortraitCopies[priorOutput] = hash;
             }
         }
-        string Reserve(string folder,string name,string id,bool assetOutput=false){
+        HashSet<string>? scriptSources=null, indexedAssetIds=null, unparsedScriptNames=null;
+        bool HasIndexedScript(string source){
+            scriptSources??=CurrentScriptSources(project,token).Select(NormalizedScriptSource).ToHashSet(Comparer);
+            return scriptSources.Contains(source) ||
+                Comparer.Equals(source,AnonymousScript) && scriptSources.Count>0 ||
+                (indexedAssetIds??=project.Assets.Select(asset=>NormalizedScriptSource(asset.Id)).ToHashSet(Comparer)).Contains(source);
+        }
+        bool MayClaimScriptView(string relative,string source){
+            if(!previous.ContainsKey(relative))return true;
+            if(previous.TryGetValue(ScriptSourcePrefix+relative,out var priorScript)){
+                string prior=NormalizedScriptSource(priorScript);
+                return Comparer.Equals(prior,NormalizedScriptSource(source)) || !HasIndexedScript(prior);
+            }
+            // Prior state may only have a digest. Reserve possible matches for sources that did not parse.
+            unparsedScriptNames??=LegacyScriptViewNames(project,token,project.Lines.Where(line=>!line.PatchOnly)
+                .Select(line=>NormalizedScriptSource(ScriptSource(line))).ToHashSet(Comparer));
+            return !unparsedScriptNames.Contains(Path.GetFileName(relative));
+        }
+        string Reserve(string folder,string name,string id,bool assetOutput=false,bool scriptOutput=false){
             string relative=Path.Combine(folder,FileName(name));
-            string key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)))[..10];
-            string alternate=Path.Combine(folder,Path.GetFileNameWithoutExtension(relative)+"_"+key+Path.GetExtension(relative));
+            string alternate=Path.Combine(folder,DisambiguatedName(relative,id));
             bool reserved=assetOutput && trackCopies && OrganizeRules.IsGeneratedViewPath(relative);
-            if(previousPaths.TryGetValue(id,out var old) && ((!reserved && Comparer.Equals(old,relative))||Comparer.Equals(old,alternate)) && used.Add(old))
+            bool Claimable(string path)=>!scriptOutput || MayClaimScriptView(path,id);
+            if(previousPaths.TryGetValue(id,out var old) && ((!reserved && Comparer.Equals(old,relative))||Comparer.Equals(old,alternate)) &&
+               Claimable(old) && used.Add(old))
                 return old;
-            if(!reserved && (!previousOwners.TryGetValue(relative,out var owner) || Comparer.Equals(owner,id)) && used.Add(relative))return relative;
-            if(!used.Add(alternate))throw new InvalidDataException("重复的资源标识："+id);
+            if(!reserved && (!previousOwners.TryGetValue(relative,out var owner) || Comparer.Equals(owner,id)) &&
+               Claimable(relative) && used.Add(relative))return relative;
+            if(!Claimable(alternate) || !used.Add(alternate))throw new InvalidDataException("重复的资源标识："+id);
             return alternate;
         }
+        // The workflow consumes only the files we actually publish. Keep the
+        // digest computed while copying; never inventory unrelated user files.
+        void Published(string relative, string sha256)
+        {
+            if (published != null) published[Path.Combine(Folder, relative)] = sha256;
+        }
         void Copy(string from,string relative,string? id=null,string expectedHash="",bool verifyDigest=false,
-            string? derivedModelTag=null,bool trackCopy=false){
+            string? derivedModelTag=null,bool trackCopy=false,bool binaryAlias=false){
             token.ThrowIfCancellationRequested();
+            if (++copyCount % 128 == 0) io?.Check();
             CheckPath(project.Root,from);
             string to=SafeFiles.Child(root,relative);CheckPath(root,to);
             string? replaceHash=null;
             if(File.Exists(to)){
                 bool modelUpgrade=IsGeneratedPortrait(derivedModelTag);
                 if(!modelUpgrade && new FileInfo(from).Length!=new FileInfo(to).Length)
-                    throw new IOException("整理副本已有不同内容，已保留");
+                    throw new InvalidDataException("整理副本已有不同内容，已保留");
                 string hash=SafeFiles.HashFile(from);
                 if(verifyDigest && !Comparer.Equals(hash,expectedHash))
                     throw new IOException("来源的 SHA-256 不符，未发布整理副本。");
@@ -212,12 +269,13 @@ public static class ProjectOrganizer
                 if(Comparer.Equals(hash,existing)){
                     if(trackCopy && previousCopies.TryGetValue(relative,out var owned) && Comparer.Equals(owned,existing))
                         RecordCopy(relative,existing);
+                    Published(relative, existing);
                     return;
                 }
                 if(!modelUpgrade || !previousPortraitCopies.TryGetValue(relative,out var priorHash) ||
                     !Comparer.Equals(existing,priorHash) ||
                     derivedModelTag==PsbResources.ModelMetadataTag && !PsbResources.IsPriorModelMetadata(to,from))
-                    throw new IOException("整理副本已有不同内容，已保留");
+                    throw new InvalidDataException("整理副本已有不同内容，已保留");
                 replaceHash=priorHash;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(to)!);
@@ -228,13 +286,22 @@ public static class ProjectOrganizer
                     if(trackCopy)PendingCopy(relative,expectedHash);
                     File.Move(old,to);
                     if(trackCopy)RecordCopy(relative,expectedHash);
+                    Published(relative, expectedHash);
                     return;
                 }
                 if(File.Exists(old) && Comparer.Equals(Path.GetExtension(old),Path.GetExtension(to)))report.Issues.Add(prior+"：旧分类副本与已登记内容不同，保留在原处。");
             }
+            if (binaryAlias && aliases != null && replaceHash == null && expectedHash.Length == 64 &&
+                aliases.TryCreate(project.Root, from, to, expectedHash, token,
+                    trackCopy ? () => PendingCopy(relative, expectedHash) : null))
+            {
+                if (trackCopy) RecordCopy(relative, expectedHash);
+                Published(relative, expectedHash);
+                return;
+            }
             string temp=Path.Combine(Path.GetDirectoryName(to)!, ".bluebox-copy."+Guid.NewGuid().ToString("N")+".part");
             try{
-                using var digest=verifyDigest || trackCopy ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+                using var digest=verifyDigest || trackCopy || published != null ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
                 using(var input=File.OpenRead(from))
                 using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                     byte[] buffer=ArrayPool<byte>.Shared.Rent(128*1024);
@@ -244,6 +311,7 @@ public static class ProjectOrganizer
                         while ((count=input.Read(buffer))>0)
                         {
                             token.ThrowIfCancellationRequested();
+                            io?.Check(count);
                             output.Write(buffer,0,count);
                             digest?.AppendData(buffer,0,count);
                         }
@@ -280,10 +348,12 @@ public static class ProjectOrganizer
                     }
                 }
                 if(trackCopy)RecordCopy(relative,hash);
+                Published(relative, hash);
             }finally{if(File.Exists(temp))File.Delete(temp);}
         }
-        bool Generated(string relative,Action<StreamWriter> write){
+        bool Generated(string relative,Action<StreamWriter> write,string? scriptSource=null){
             token.ThrowIfCancellationRequested();
+            io?.Check();
             string to=SafeFiles.Child(root,relative);CheckPath(root,to);
             string parent=Path.GetDirectoryName(to)!;
             if(Directory.Exists(to) || File.Exists(parent)){
@@ -298,15 +368,17 @@ public static class ProjectOrganizer
                 var hash=SafeFiles.HashFile(temp);
                 if(File.Exists(to)){
                     var existing=SafeFiles.HashFile(to);
-                    if(existing==hash){metadata[relative]=hash;return true;}
+                    if(existing==hash){RecordGenerated(metadata,relative,hash,scriptSource);Published(relative,hash);return true;}
                     if(!previous.TryGetValue(relative,out var old)||existing!=old){
-                        report.Issues.Add(relative+"：已有编辑，已保留。");if(old!=null)metadata[relative]=old;return false;
+                        report.Issues.Add(relative+"：已有编辑，已保留。");
+                        if(old!=null)RecordGenerated(metadata,relative,old,previous.GetValueOrDefault(ScriptSourcePrefix+relative));
+                        return false;
                     }
                 }
                 // Record the intended bytes before publication, so cancellation between
                 // this file and the final state update cannot turn our output into a user edit.
-                pending[relative]=hash;CheckPath(root,pendingPath+".tmp");DataJson.Save(pendingPath,pending);
-                File.Move(temp,to,true);metadata[relative]=hash;return true;
+                RecordGenerated(pending,relative,hash,scriptSource);CheckPath(root,pendingPath+".tmp");DataJson.Save(pendingPath,pending);
+                File.Move(temp,to,true);RecordGenerated(metadata,relative,hash,scriptSource);Published(relative,hash);return true;
             }finally{if(File.Exists(temp))File.Delete(temp);}
         }
         int done=0;
@@ -332,7 +404,7 @@ public static class ProjectOrganizer
                     if(!Comparer.Equals(hash,prior) && !Comparer.Equals(hash,asset.Sha256))
                         blockedPortraitUpgrades.Add(member.ModelId);
                 }
-                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                catch(Exception ex) when(Recoverable(ex))
                 {
                     blockedPortraitUpgrades.Add(member.ModelId);
                     report.Issues.Add(relative+"："+ex.Message);
@@ -355,13 +427,13 @@ public static class ProjectOrganizer
                     throw new IOException("模型的整理副本已有不同内容，已保留并暂停该模型预览升级。");
                 CheckPath(project.Root, asset.RawPath);
                 digest = asset.Sha256.Length == 64 ? asset.Sha256 : SafeFiles.HashFile(asset.RawPath);
-                Copy(asset.RawPath,relative,id,digest,verifyDigest:true,derivedModelTag:asset.State);
+                Copy(asset.RawPath,relative,id,digest,verifyDigest:true,derivedModelTag:asset.State,binaryAlias:asset.Kind!="script");
                 output = relative;
                 report.Assets++;
                 report.Categories[category] = report.Categories.GetValueOrDefault(category) + 1;
                 if (asset.Kind == "audio") audio.TryAdd(asset.RawPath, relative);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            catch (Exception ex) when (Recoverable(ex))
             {
                 report.Issues.Add(relative + "：" + ex.Message);
                 failedPortraits.Add(membership.ModelId);
@@ -374,6 +446,9 @@ public static class ProjectOrganizer
                 source = Path.GetRelativePath(project.Root, asset.RawPath), output, sha256 = digest, retainedGenerated });
         }
 
+        // Discovery can add assets. Measure the actual classification set once it has stabilized.
+        io?.AddItems(project.Assets.Count);
+        io?.Advance();
         foreach(var a in project.Assets.OrderBy(a=>a.Id,Comparer)){
             token.ThrowIfCancellationRequested();
             if (a.DynamicPortraits is { Count: > 0 } portraits)
@@ -388,6 +463,7 @@ public static class ProjectOrganizer
                 }
                 if (!keepPrimaryCategory)
                 {
+                    io?.Advance();
                     if (++done % 100 == 0 || done == project.Assets.Count)
                         progress?.Report(new() {Stage="整理分类文件夹", Message=DynamicPortraitModels.Category, Current=done, Total=project.Assets.Count});
                     continue;
@@ -415,16 +491,16 @@ public static class ProjectOrganizer
                     string key=frame==frames[0]?a.Id:a.Id+frameKey+frame.Id+(unique?"":"/"+frame.Index);
                     string framePath=SafeFiles.Child(project.Root,frame.Path);
                     string dest=Reserve(frameFolder,Path.GetFileName(framePath),key);
-                    string? published=null;
+                    string? publishedFrame=null;
                     try{
                         Copy(framePath,dest,key,frame.Sha256,verifyDigest:catalogFrames || !nativeUpgrades && frame.Sha256.Length==64,
-                            trackCopy:trackCopies);published=dest;report.Assets++;
+                            trackCopy:trackCopies);publishedFrame=dest;report.Assets++;
                         report.Categories[category]=report.Categories.GetValueOrDefault(category)+1;
-                    }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException){
+                    }catch(Exception ex) when(Recoverable(ex)){
                         report.Issues.Add(dest+"："+ex.Message);copied=false;
                     }
                     entries.Add(new{id=key,a.Package,a.ArchiveIndex,a.OriginalName,a.Offset,category,group=a.BrowseGroup,a.CategoryEvidence,frameId=frame.Id,frameIndex=frame.Index,frame.OffsetX,
-                        frame.OffsetY,frame.Width,frame.Height,frame.CanvasWidth,frame.CanvasHeight,source=frame.Path,output=published});
+                        frame.OffsetY,frame.Width,frame.Height,frame.CanvasWidth,frame.CanvasHeight,source=frame.Path,output=publishedFrame});
                 }
                 // Retire only the verified copy from a previous organizer run. The source HG stays in 资源.
                 if(copied && previousPaths.TryGetValue(a.Id,out var prior) && Path.GetExtension(prior).Equals(".hg3",StringComparison.OrdinalIgnoreCase)){
@@ -435,13 +511,18 @@ public static class ProjectOrganizer
                             if(!File.Exists(history) && SafeFiles.HashFile(old)==a.Sha256){
                                 Directory.CreateDirectory(Path.GetDirectoryName(history)!);File.Move(old,history);
                             }else report.Issues.Add(prior+"：保留旧分类副本。");
-                        }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){report.Issues.Add(prior+"："+ex.Message);}
+                        }catch(Exception ex) when(Recoverable(ex) && ex is not InvalidDataException){report.Issues.Add(prior+"："+ex.Message);}
                     }
                 }
+                io?.Advance();
                 done++;continue;
             }
             if(a.Kind=="video" && a.VideoMp4.Length==0){
-                entries.Add(new{a.Id,a.Package,a.ArchiveIndex,a.OriginalName,a.Offset,category,group=a.BrowseGroup,source=Path.GetRelativePath(project.Root,a.RawPath),output=(string?)null,issue=a.VideoIssue});
+                entries.Add(new{a.Id,a.Package,a.ArchiveIndex,a.OriginalName,a.Offset,category,group=a.BrowseGroup,
+                    source=Path.GetRelativePath(project.Root,a.RawPath),output=(string?)null,issue=a.VideoIssue,a.ExternalMediaFormat,a.State,
+                    originalRelativePath=IntakeFormatSummary.IsOriginalVideo(a)?ExternalIntake.Relative(project.Root,a.RawPath):null,
+                    conversionHint=IntakeFormatSummary.IsOriginalVideo(a)?IntakeFormatSummary.VideoHint:null});
+                io?.Advance();
                 done++;
                 continue;
             }
@@ -462,27 +543,34 @@ public static class ProjectOrganizer
                     (associatedAudio.Contains(a.RawPath) || externalTrack && associatedAudio.Contains(source));
                 if(checkAudio && converted && a.Sha256.Length==64){
                     CheckPath(project.Root,a.RawPath);
-                    originalAudio=File.OpenRead(a.RawPath);
+                    originalAudio=aliases == null ? File.OpenRead(a.RawPath) :
+                        new FileStream(a.RawPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                     if(!Comparer.Equals(ScriptAudioProof.Hash(originalAudio,token),a.Sha256))
                         throw new IOException("原始音轨的 SHA-256 不符，未发布整理副本。");
                 }
                 Copy(source,relative,a.Id,expectedHash,verifyDigest:checkAudio || unverifiedFrames || verifyCatalogPreviews && converted ||
                     !nativeUpgrades && expectedHash.Length==64,
-                    trackCopy:trackCopies);
+                    trackCopy:trackCopies,binaryAlias:a.Kind!="script" || a.ExternalMediaFormat=="script-binary");
                 output=relative;report.Assets++;
                 if(converted && a.Name.EndsWith(".hzcframe",StringComparison.OrdinalIgnoreCase))report.HzcFrames++;
                 report.Categories[category]=report.Categories.GetValueOrDefault(category)+1;
                 if(a.Kind=="audio")audio[a.RawPath]=relative;
                 if(externalTrack)externalAudio[a.Id]=(source,relative);
-            }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException){
+            }catch(Exception ex) when(Recoverable(ex)){
                 report.Issues.Add(relative+"："+ex.Message);
             }finally{originalAudio?.Dispose();}
             entries.Add(new{a.Id,a.Package,a.ArchiveIndex,a.OriginalName,a.Offset,category,group,
                 CategoryEvidence=unverifiedFrames?"":a.CategoryEvidence,source=Path.GetRelativePath(project.Root,source),output});
+            io?.Advance();
             if(++done%100==0||done==project.Assets.Count)
                 progress?.Report(new(){Stage="整理分类文件夹",Message=category,Current=done,Total=project.Assets.Count});
         }
-        foreach (var (asset, membership, id) in portraitPrimaries) CopyPortrait(asset, membership, id);
+        io?.AddItems(portraitPrimaries.Count + project.Document.CompositionOutputs.Count);
+        foreach (var (asset, membership, id) in portraitPrimaries)
+        {
+            CopyPortrait(asset, membership, id);
+            io?.Advance();
+        }
         foreach (var (relative, hash) in previousPortraitCopies)
         {
             if (used.Contains(relative)) continue;
@@ -493,49 +581,68 @@ public static class ProjectOrganizer
                 CheckPath(root, prior);
                 if (!File.Exists(prior)) continue;
                 if (!Comparer.Equals(hash, SafeFiles.HashFile(prior)))
-                    throw new IOException("旧模型副本已被编辑，已保留。");
+                    throw new InvalidDataException("旧模型副本已被编辑，已保留。");
                 string history = SafeFiles.Child(project.Root, Path.Combine("诊断", "整理历史", hash, relative));
                 CheckPath(project.Root, history);
                 Directory.CreateDirectory(Path.GetDirectoryName(history)!);
                 if (File.Exists(history))
                 {
-                    if (!Comparer.Equals(hash, SafeFiles.HashFile(history))) throw new IOException("历史副本已被编辑，旧副本已保留。");
+                    if (!Comparer.Equals(hash, SafeFiles.HashFile(history))) throw new InvalidDataException("历史副本已被编辑，旧副本已保留。");
                     File.Delete(prior);
                 }
                 else File.Move(prior, history);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            catch (Exception ex) when (Recoverable(ex))
             {
                 report.Issues.Add(relative + "：" + ex.Message);
             }
         }
         foreach(var c in project.Document.CompositionOutputs){
             var relative=Reserve("立绘合成",Path.GetFileName(c.Path),c.RecipeId);
-            try{Copy(c.Path,relative);report.Composites++;}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException){report.Issues.Add(relative+"："+ex.Message);}
+            try{Copy(c.Path,relative);report.Composites++;}catch(Exception ex) when(Recoverable(ex)){report.Issues.Add(relative+"："+ex.Message);}
+            io?.Advance();
         }
-        var dialogue=new List<object>();
+        // Even a short batch of aliases may change the free space without reaching the
+        // 128-copy / 4 MiB checks. Validate the reserve before leaving classification.
+        io?.Check();
+        io?.Phase("organize-text", project.Lines.Count);
         var textPaths=new HashSet<string>(Comparer);
-        var readyTextNames=new HashSet<string>(Comparer);
-        var blocks=new Dictionary<DialogueLine,string>();
-        void WriteBlock(StreamWriter writer,DialogueLine line){
-            writer.WriteLine(blocks[line]);writer.WriteLine();
+        var readyScriptSources=new HashSet<string>(Comparer);
+        // Keep only the existing row references. Render the text and JSON views one row at a time.
+        IReadOnlyList<string> VoiceOutputs(DialogueLine line)
+        {
+            if(line.VoicePaths.Count==0)return [];
+            if(line.ExternalVoiceAssetId is not {} id)
+                return line.VoicePaths.Select(p=>audio.GetValueOrDefault(p)).OfType<string>().Distinct(Comparer).ToList();
+            if(line.VoicePaths.Count!=1+(line.AdditionalVoiceTracks?.Count??0))return [];
+            var ordered=new List<string>(line.VoicePaths.Count);
+            for(int i=0;i<line.VoicePaths.Count;i++)
+            {
+                string? claim=i==0?id:line.AdditionalVoiceTracks![i-1]?.AssetId;
+                if(claim==null || !externalAudio.TryGetValue(claim,out var track) ||
+                    !Comparer.Equals(line.VoicePaths[i],track.Source))return [];
+                ordered.Add(track.Output);
+            }
+            return ordered;
         }
         foreach(var line in project.Lines){
             token.ThrowIfCancellationRequested();
-            var refs=line.ExternalVoiceAssetId is {} id
-                ? externalAudio.TryGetValue(id,out var track) && line.VoicePaths.Any(path=>Comparer.Equals(path,track.Source))
-                    ? new List<string>{track.Output} : []
-                : line.VoicePaths.Select(p=>audio.GetValueOrDefault(p)).OfType<string>().Distinct(Comparer).ToList();
+            if(VoiceOutputs(line).Count>0)report.ConfirmedVoice++;
+            if(audio.ContainsKey(line.VoiceCandidatePath))report.CandidateVoice++;
+            io?.Advance();
+        }
+        void WriteBlock(StreamWriter writer,DialogueLine line){
+            token.ThrowIfCancellationRequested();
+            CheckRow();
+            var refs=VoiceOutputs(line);
             var candidate=audio.GetValueOrDefault(line.VoiceCandidatePath);
-            if(refs.Count>0)report.ConfirmedVoice++;
-            if(candidate!=null)report.CandidateVoice++;
             var text=new StringBuilder();
             text.AppendLine($"[{line.ScriptSequence:D6}] {line.DisplaySpeaker}　[{line.Id}]").Append(line.Original);
             if(line.PsbReference is { } reference)text.AppendLine().Append(reference.Caption);
             if(line.ScriptVariants!=null)foreach(var v in line.ScriptVariants)
                 if(!EmbeddedMultilingualText.IsCoveredVariant(line,v))
                     text.AppendLine().Append($"脚本版本 {v.Slot+1}　{v.Speaker}　{v.Text}");
-            foreach(var reading in (line.PatchReadings??[]).Where(EmbeddedMultilingualText.IsEmbeddedReading)
+            if(line.PatchReadings!=null)foreach(var reading in line.PatchReadings.Where(EmbeddedMultilingualText.IsEmbeddedReading)
                 .OrderBy(reading=>EmbeddedMultilingualText.LanguagePriority(reading.Language)))
                 text.AppendLine().Append(FriendlyLocaleLabel("译文",reading.Language)).Append('　')
                     .Append(line.TranslationSpeakerLabel(reading)).Append('　').Append(reading.Text);
@@ -545,18 +652,18 @@ public static class ProjectOrganizer
             if(refs.Count>0)text.AppendLine().Append("原语音　").AppendJoin("、",refs);
             if(refs.Count==0 && line.IndexedVoiceEntries.Count>0)text.AppendLine().Append("配音所在封包（尚未导出）　").AppendJoin("、",line.IndexedVoiceEntries);
             if(candidate!=null)text.AppendLine().Append("候选配音　").Append(candidate);
-            blocks[line]=text.ToString();
-            if(line.IsStoryText && !line.PatchOnly)dialogue.Add(new{sequence=line.ScriptSequence,line.StoryRoute,line.StorySection,line.Id,line.Original,line.ScriptVariants,line.PsbReference,line.Translation,line.PatchOnly,line.PatchReadings,line.PatchSuggestion,line.Speaker,displaySpeaker=line.DisplaySpeaker,line.SourceScript,line.SourceLine,line.ScriptOffset,line.VoiceStatus,line.VoiceName,line.VoiceEvidence,line.VoiceCall,line.ScriptCall,line.DisplayPage,line.IndexedVoiceEntries,line.ScriptVoiceCandidateId,voice=refs,candidate});
+            writer.WriteLine(text);
+            writer.WriteLine();
+            io?.Advance();
         }
-        if(textViews.ByScript)foreach(var scene in project.Lines.Where(l=>!l.PatchOnly).GroupBy(l=>(Script:l.SourceScript.Length>0?l.SourceScript:"静态台词",l.TextFolder))){
-            string script=scene.Key.Script.EndsWith(".txt.pack",StringComparison.OrdinalIgnoreCase)?Path.GetFileNameWithoutExtension(scene.Key.Script):scene.Key.Script;
-            string relative=Reserve(scene.Key.TextFolder,Path.GetFileNameWithoutExtension(script)+".txt",scene.Key.Script);
+        if(textViews.ByScript)foreach(var scene in project.Lines.Where(l=>!l.PatchOnly).GroupBy(l=>(Script:ScriptSource(l),l.TextFolder))){
+            string relative=Reserve(scene.Key.TextFolder,ScriptTextName(scene.Key.Script),scene.Key.Script,scriptOutput:true);
             textPaths.Add(relative);
-            if(Generated(relative,w=>WriteScenes(w,scene,false)))
-                readyTextNames.Add(Path.GetFileName(relative));
+            if(Generated(relative,w=>WriteScenes(w,scene,false),scene.Key.Script))
+                readyScriptSources.Add(NormalizedScriptSource(scene.Key.Script));
         }
-        var story=project.Lines.Where(l=>l.IsStoryText && !l.PatchOnly).ToList();
-        var translations=project.Lines.Where(l=>l.HasPatchText).ToList();
+        var story=project.Lines.Where(l=>l.IsMainStoryText).ToList();
+        var translations=project.Lines.Where(l=>l.HasPatchText && !l.IsSeparateStoryLayer).ToList();
         bool localizedTranslations = UsesNativeLocalization(project.Document);
         var (hasEmbedded,hasExternal)=ProjectTextService.TranslationSources(project);
         string patchFolder = TranslationFolder(project.Document,hasEmbedded,hasExternal);
@@ -569,9 +676,11 @@ public static class ProjectOrganizer
             if(view.Count==0)return true;
             string relative=Path.Combine(patchFolder,name);textPaths.Add(relative);
             return Generated(relative,w=>{
+                io?.AddItems(view.Count);
                 string last="",previousSection="";
                 foreach(var line in view){
                     token.ThrowIfCancellationRequested();
+                    CheckRow();
                     if(last!=line.SourceScript){last=line.SourceScript;w.WriteLine("【"+last+"】");}
                     WriteSection(w,line,ref previousSection);
                     if(verified){
@@ -601,6 +710,7 @@ public static class ProjectOrganizer
                     }
                     if(line.VoiceName.Length>0)w.WriteLine("配音标识　"+line.VoiceName);
                     w.WriteLine();
+                    io?.Advance();
                 }
             });
         }
@@ -641,6 +751,7 @@ public static class ProjectOrganizer
             previous=current;
         }
         void WriteScenes(StreamWriter w,IEnumerable<DialogueLine> lines,bool header=true){
+            io?.AddItems(lines.Count());
             string? last=null;string previous="";
             foreach(var line in lines){
                 token.ThrowIfCancellationRequested();
@@ -662,12 +773,31 @@ public static class ProjectOrganizer
             textPaths.Add(all);
             Generated(all,w=>WriteScenes(w,story));
         }
+        if(textViews.StoryFullText)
+            foreach(var layer in project.Lines.Where(l=>l.IsSeparateStoryLayer).GroupBy(l=>l.SourceLayer)){
+                string name=Path.Combine(storyFolder,layer.Key=="patch"?"更新补丁文案.txt":"外置语言文案.txt");
+                textPaths.Add(name);
+                Generated(name,w=>WriteScenes(w,layer));
+            }
         if(textViews.BySpeaker)foreach(var speaker in story.GroupBy(l=>l.DisplaySpeaker,StringComparer.Ordinal).OrderBy(g=>g.Key,StringComparer.Ordinal)){
             string relative=Reserve(speakerFolder,speaker.Key+".txt","speaker/"+speaker.Key);
             textPaths.Add(relative);
             Generated(relative,w=>WriteScenes(w,speaker));
         }
+        HashSet<string>? legacyScriptNames=null;
+        bool HasUnpublishedScript(string relative,string? source){
+            if(source!=null){
+                source=NormalizedScriptSource(source);
+                return !readyScriptSources.Contains(source) && HasIndexedScript(source);
+            }
+
+            // A hash-only state cannot tell which script owned a shared base name.
+            // Keep it when any matching source could still need its prior view.
+            legacyScriptNames??=LegacyScriptViewNames(project,token,readyScriptSources);
+            return legacyScriptNames.Contains(Path.GetFileName(relative));
+        }
         foreach(var item in previous){
+            if(item.Key.StartsWith(ScriptSourcePrefix,StringComparison.Ordinal))continue;
             string? priorFolder=Path.GetDirectoryName(item.Key);
             bool navigation=Comparer.Equals(item.Key,kineticNavigation)||Comparer.Equals(item.Key,sceneNavigation);
             bool translationView=OrganizeRules.IsTranslationViewPath(item.Key);
@@ -677,12 +807,14 @@ public static class ProjectOrganizer
             if(!disabledNavigation && ((!generatedView && !scriptView) ||
                !Path.GetExtension(item.Key).Equals(".txt",StringComparison.OrdinalIgnoreCase) || textPaths.Contains(item.Key)))continue;
             token.ThrowIfCancellationRequested();
+            string? priorScript=previous.GetValueOrDefault(ScriptSourcePrefix+item.Key);
             try{
                 string prior=SafeFiles.Child(root,item.Key);CheckPath(root,prior);
                 if(!File.Exists(prior))continue;
-                metadata[item.Key]=item.Value;
+                RecordGenerated(metadata,item.Key,item.Value,priorScript);
                 if(translationView && textViews.TranslationViews && !translationViewsReady)continue;
-                if(!disabledNavigation && !generatedView && textViews.ByScript && !readyTextNames.Contains(Path.GetFileName(item.Key)) && !WasCollapsed(prior))continue;
+                if(!disabledNavigation && scriptView && !generatedView && textViews.ByScript &&
+                   HasUnpublishedScript(item.Key,priorScript) && !WasCollapsed(prior))continue;
                 using var snapshot=new FileStream(prior,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
                 string hash=Convert.ToHexString(SHA256.HashData(snapshot));
                 if(!Comparer.Equals(item.Value,hash)){
@@ -699,9 +831,10 @@ public static class ProjectOrganizer
                     File.Delete(prior);
                 }else File.Move(prior,history);
                 metadata.Remove(item.Key);
-            }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException){
+                metadata.Remove(ScriptSourcePrefix+item.Key);
+            }catch(Exception ex) when(Recoverable(ex)){
                 report.Issues.Add(item.Key+"：旧分类文案保留在原位置。"+ex.Message);
-                metadata.TryAdd(item.Key,item.Value);
+                RecordGenerated(metadata,item.Key,item.Value,priorScript);
             }
         }
         foreach(var (relative, expectedHash) in previousCopies){
@@ -716,21 +849,48 @@ public static class ProjectOrganizer
                 if(!File.Exists(prior))continue;
                 using var snapshot=new FileStream(prior,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
                 string hash=Convert.ToHexString(SHA256.HashData(snapshot));
-                if(!Comparer.Equals(hash,expectedHash))throw new IOException("旧分类副本已被编辑，已保留。");
+                if(!Comparer.Equals(hash,expectedHash))throw new InvalidDataException("旧分类副本已被编辑，已保留。");
                 string history=SafeFiles.Child(project.Root,Path.Combine("诊断","整理历史",hash,relative));
                 CheckPath(project.Root,history);Directory.CreateDirectory(Path.GetDirectoryName(history)!);
                 if(File.Exists(history)){
-                    if(!Comparer.Equals(hash,SafeFiles.HashFile(history)))throw new IOException("历史副本已被编辑，旧副本已保留。");
+                    if(!Comparer.Equals(hash,SafeFiles.HashFile(history)))throw new InvalidDataException("历史副本已被编辑，旧副本已保留。");
                     File.Delete(prior);
                 }else File.Move(prior,history);
-            }catch(Exception error) when(error is ArgumentException or IOException or UnauthorizedAccessException or InvalidDataException){
+            }catch(Exception error) when(error is ArgumentException || Recoverable(error)){
                 report.Issues.Add(relative+"："+error.Message);
                 metadata.TryAdd(CopyStatePrefix+relative,expectedHash);
             }
         }
-        report.Dialogue=dialogue.Count;
-        Generated("资源清单.jsonl",w=>{foreach(var e in entries)w.WriteLine(JsonSerializer.Serialize(e,DataJson.LineOptions));});
-        if(project.Lines.Count>0)Generated(Path.Combine("文案","文案与配音.jsonl"),w=>{foreach(var e in dialogue)w.WriteLine(JsonSerializer.Serialize(e,DataJson.LineOptions));});
+        report.Dialogue=story.Count;
+        io?.Phase("organize-manifest", 1);
+        Generated("资源清单.jsonl",w=>{
+            io?.AddItems(entries.Count);
+            foreach(var e in entries){
+                token.ThrowIfCancellationRequested();
+                CheckRow();
+                w.WriteLine(JsonSerializer.Serialize(e,DataJson.LineOptions));
+                io?.Advance();
+            }
+        });
+        if(project.Lines.Count>0)Generated(Path.Combine("文案","文案与配音.jsonl"),w=>{
+            var rows = project.Lines.Where(l=>l.IsMainStoryText || l.IsSeparateStoryLayer);
+            io?.AddItems(rows.Count());
+            foreach(var line in rows){
+                token.ThrowIfCancellationRequested();
+                CheckRow();
+                var refs=VoiceOutputs(line);
+                var candidate=audio.GetValueOrDefault(line.VoiceCandidatePath);
+                var row=new {
+                    sequence=line.ScriptSequence,line.StoryRoute,line.StorySection,line.Id,line.Original,line.ScriptVariants,
+                    line.PsbReference,line.Translation,line.PatchOnly,line.PatchReadings,line.PatchSuggestion,line.Speaker,
+                    displaySpeaker=line.DisplaySpeaker,line.SourceScript,line.SourceLine,line.ScriptOffset,line.SourceScope,line.SourceLayer,line.VoiceStatus,
+                    line.VoiceName,line.VoiceEvidence,line.VoiceCall,line.ScriptCall,line.DisplayPage,line.IndexedVoiceEntries,
+                    line.ScriptVoiceCandidateId,voice=refs,candidate
+                };
+                w.WriteLine(JsonSerializer.Serialize(row,DataJson.LineOptions));
+                io?.Advance();
+            }
+        });
         if(!preserveCanonicalIndexes && !ResourceGroups.WriteIndex(project))report.Issues.Add("分类索引.json 已有编辑，保留原文件。");
         Generated("整理报告.json",w=>w.Write(JsonSerializer.Serialize(report,DataJson.Options)));
         string stateTemp=state+"."+Guid.NewGuid().ToString("N")+".part";
@@ -748,6 +908,7 @@ public static class ProjectOrganizer
             ProjectTextService.RefreshStages(project);
             DataJson.Save(project.ProjectFile,project.Document);
         }
+        io?.Advance();
         return report;
     }
     private static bool IsGeneratedPortrait(string? tag)=>tag is PsbResources.ModelMetadataTag or PsbResources.PreviewImageTag;
@@ -795,6 +956,59 @@ public static class ProjectOrganizer
 
     private static string PortraitPath(DynamicPortraitMembership membership)=>Path.Combine(DynamicPortraitModels.Category,
         membership.Group,membership.RelativePath.Replace('/',Path.DirectorySeparatorChar));
+
+    private static string ScriptSource(DialogueLine line)=>line.SourceScript.Length>0?line.SourceScript:AnonymousScript;
+
+    private static string NormalizedScriptSource(string source)=>source.Replace('\\','/');
+
+    private static string ScriptTextName(string source){
+        if(source.EndsWith(".txt.pack",StringComparison.OrdinalIgnoreCase))source=Path.GetFileNameWithoutExtension(source);
+        return Path.GetFileNameWithoutExtension(source)+".txt";
+    }
+
+    private static string DisambiguatedName(string name,string source){
+        string suffix=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)))[..10];
+        return Path.GetFileNameWithoutExtension(name)+"_"+suffix+Path.GetExtension(name);
+    }
+
+    private static void RecordGenerated(Dictionary<string,string> state,string relative,string hash,string? scriptSource){
+        state[relative]=hash;
+        string scriptKey=ScriptSourcePrefix+relative;
+        if(scriptSource!=null)state[scriptKey]=scriptSource;
+        else state.Remove(scriptKey);
+    }
+
+    private static HashSet<string> LegacyScriptViewNames(ProjectSession project,CancellationToken token,HashSet<string> activeSources){
+        var fileNames=new HashSet<string>(Comparer);
+        foreach(string script in CurrentScriptSources(project,token,activeSources)){
+            token.ThrowIfCancellationRequested();
+            string baseName=FileName(ScriptTextName(script));
+            fileNames.Add(baseName);
+            foreach(string alias in new[]{script,NormalizedScriptSource(script),script.Replace('/','\\')}.Distinct())
+                fileNames.Add(DisambiguatedName(baseName,alias));
+        }
+        if(fileNames.Count>0)fileNames.Add(AnonymousScript+".txt");
+        return fileNames;
+    }
+
+    private static HashSet<string> CurrentScriptSources(ProjectSession project,CancellationToken token,HashSet<string>? ready=null){
+        bool IsReady(string source)=>ready?.Contains(NormalizedScriptSource(source))==true;
+        var sources=project.Lines.Select(ScriptSource).Where(source=>!IsReady(source)).ToHashSet(Comparer);
+        foreach(var asset in project.Assets){
+            token.ThrowIfCancellationRequested();
+            bool systemNnn=project.Document.Engine=="System-NNN" && asset.Name.EndsWith(".spt",StringComparison.OrdinalIgnoreCase);
+            bool unknownNative=asset.ExternalMediaFormat==null && asset.Kind is "other" or "metadata";
+            if(asset.Kind!="script" && !asset.IsLooseScenario && !systemNnn && !unknownNative)continue;
+            string?[] aliases=[
+                asset.Id,asset.Name,asset.OriginalName,asset.ArchiveMember,
+                systemNnn?NormalizedScriptSource(asset.Package):null,
+                project.Document.Engine==KineticArchive.Engine?NormalizedScriptSource(asset.Package+"/"+asset.Name):null
+            ];
+            var names=aliases.OfType<string>().Where(name=>name.Length>0);
+            if(!names.Any(IsReady))sources.UnionWith(names);
+        }
+        return sources;
+    }
 
     private static string FileName(string value){
         string name=SafeFiles.ReplaceInvalidFileNameChars(value).Trim().TrimEnd('.', ' ');

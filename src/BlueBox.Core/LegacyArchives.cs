@@ -8,6 +8,18 @@ internal static partial class LegacyArchives
 {
     private sealed record Registration(string Key,string Owner,byte[] Signature,string Extension,string? Name=null);
     private static readonly Registration[] Formats=[
+        new("FLAT","ArcFormats|GameRes.Formats.AliceSoft.FlatOpener",[],".flat"),
+        new("HIP/ARC","ArcFormats|GameRes.Formats.Elf.HipArchiveOpener","hip\0"u8.ToArray(),".hip"),
+        new("FAR/DC","ArcFormats|GameRes.Formats.Minori.FarOpener","FaV2"u8.ToArray(),".far"),
+        new("NEKO/SPR","ArcFormats|GameRes.Formats.NekoNyan.SpriteArcDAT",[],".dat"),
+        new("DPNG/ARC","ArcFormats|GameRes.Formats.Qlie.DpngArchiveOpener","DPNG"u8.ToArray(),".dpng"),
+        new("SEC4","ArcFormats|GameRes.Formats.Solfa.Sec4Opener","SEC4"u8.ToArray(),".sec4"),
+        new("SGF/SAS","ArcFormats|GameRes.Formats.Solfa.SgfOpener","SGF0"u8.ToArray(),".sgf"),
+        new("ARC/ZENOS","ArcFormats|GameRes.Formats.Rpm.ZenosOpener",[],".arc"),
+        new("ARCH","ArcFormats|GameRes.Formats.ZeroNovel.ArchFormat","ARCH"u8.ToArray(),".arch"),
+        new("RBPACK","ArcFormats|GameRes.Formats.RbPack.RbPackOpener","BKNPAK"u8.ToArray(),""),
+        new("SGBPACK","ArcFormats|GameRes.Formats.SgbPack.SgbPackOpener","SGBDAT"u8.ToArray(),""),
+        new("TAD","ArcFormats|GameRes.Formats.Tad.TadOpener",[],".tad"),
         new("ACV","ArcFormats|GameRes.Formats.NonColor.AcvOpener",Convert.FromHexString("41435631"),".dat"),
         new("ARD/ADVRUN","ArcFormats|GameRes.Formats.AdvRun.ArdOpener",[],".ard"),
         new("ARC/noncolor","ArcFormats|GameRes.Formats.NonColor.DatOpener",[],".dat"),
@@ -598,7 +610,7 @@ internal static partial class LegacyArchives
         key=="GPK/STACK" && root!=null?StackKeys(path,root).Select(x=>x.Path):
         key=="DAT/FOG"?FogCompanions(path):
         key=="DAT/vf"?LiveMakerCompanions(path):
-        key=="BIN/HED" && root!=null && ElfHedMap(path,root) is {} map?[Path.ChangeExtension(path,".pak"),map]:
+        key=="BIN/HED" && root!=null && ElfHedMap(path,root) is {} map && ElfHedIndex(path) is {} index?[index,map]:
         key=="BIN/OZ"?OzListFiles(path):key=="DET"?DetCompanions(path):CompanionPath(path,key) is {} p && (key!="CG/DESERT" || root==null || SafeFiles.Within(p,root))?[p]:[];
 
     internal static string? CompanionPath(string path,string key)
@@ -639,7 +651,7 @@ internal static partial class LegacyArchives
             "SERAPH/ARCH"=>SeraphArchiveIndex(path),
             "DAT/JAM"=>JamCompanion(path),
             "DAT/PCG"=>GrooverIndexPath(path),
-            "BIN/HED"=>Path.ChangeExtension(path,".pak"),
+            "BIN/HED"=>ElfHedIndex(path),
             "BDT" when !filename.Equals("dt004",StringComparison.OrdinalIgnoreCase) &&
                 filename.StartsWith("dt0",StringComparison.OrdinalIgnoreCase)=>BdtMaster(path),
             "ARC/ARI"=>Path.ChangeExtension(path,".ari"),
@@ -801,6 +813,9 @@ internal static partial class LegacyArchives
             if(f.Key=="DAT/UNKNOWN" && (header.Length<12 || U32(header) is 0 or >200000 || U32(header[4..]) is <12 or >16 ||
                 U32(header[8..])!=12+U32(header)*U32(header[4..])))continue;
             if(f.Key=="ARC/AI5WIN" && !Ai5ArchiveCandidate(header,file.Length))continue;
+            if(f.Key=="FLAT" && !At(header,"FLAT"u8) && !At(header,"ELNA"u8))continue;
+            if(f.Key=="NEKO/SPR" && !File.Exists(Path.Combine(file.Directory,"app.info")))continue;
+            if(f.Key=="TAD" && !TadHeader(header))continue;
             if(f.Key=="MGPK" && U32(header[4..])==0)continue;
             if(f.Key=="BIN/OZ" && file.Name.Equals("lists.bin",StringComparison.OrdinalIgnoreCase) &&
                 File.Exists(Path.ChangeExtension(file.Path,".lst")))continue;
@@ -811,7 +826,7 @@ internal static partial class LegacyArchives
             if(f.Key=="BIN/ACPXPK" && !FavoriteAcpHeader(header))continue;
             if(f.Key=="DAT/PCG" && GrooverIndexPath(file.Path)==null)continue;
             if(f.Key=="BIN/HED" && (!ElfHedName(Path.GetFileNameWithoutExtension(file.Name)) ||
-                !File.Exists(Path.ChangeExtension(file.Path,".pak"))))continue;
+                ElfHedIndex(file.Path)==null))continue;
             if(f.Key=="BIN/RAIN" && !RainFileName(file))continue;
             if(f.Key=="DAT/JAM" && (file.Name.Equals("00000000.dat",StringComparison.OrdinalIgnoreCase) ||
                 !File.Exists(JamCompanion(file.Path))))continue;
@@ -951,17 +966,20 @@ internal static partial class LegacyArchives
         if(!ok)throw new InvalidDataException("封包目录、字段或载荷边界不成立");
     }
 
-    private enum Storage { Plain, Xor, Zlib, Lzss, Memory, Pcm, Piz, AdvRunSnf, Shs, Ail, Aoi, Huffman, RepeatingMask, Aff, WestGateWave, Dib, SoftpalWord, DigitalLz, IgaXor, RotateTwo, WillPsp, MixwillXor, NitroPrefix, CriLayla, CadathScript, AdsRle, CherryPrefix, CherryScript, FpkZlc, GigaCompound, AquariumLz, AstLzss, AdvScript, Abogado, PajamasScript, EgoScript, AaruRle, Sys98Lzss, GsPayload, LinLzss, UfLzss, AriLzss, KaguyaBmr, ArStored, ArDeflate, GafRaster, FosterFrame, EpkMissing, PenguinIke, LacSpaceLzss, SpScripts, MaikaBits, RiddleBits, WitchGray, EbgRaster, RasterFrame, NegateBytes, SwapNibbles, DetReferences, WarWave, PrefixRiff, SeraphScript, ArchangelScript, MinkScript, PolarisRuns, CsWareWords, RawDeflate, CabinetEntry, VnDictionary, PackageWords, LazyPcm, ActressPayload, ActressChain, AgsProgression, FlyingShine2, UcomPeriodic, TmrScript, UmaWave, RecFrame, LsdExpand, SquadraLz, CarriereLayer, MorningLzss, DjLineMask, YaneHeaderMask, EushullyWave, UranPayload, PandoraPayload, PrefixedFrame, PnaFrame, GameSystemBase, GameSystemLayer, QliePairs, WaveWithFormat, MinaLines, MinaPicture, PatisserieBgra, Fa2Lz, EbisuImage, XuseBitmap, AiryuBitmap, LilimFrame, InvertedZlib, GxpMask, PackDatWords, RfilPrefix, Cpz1Payload, BmMarker, SgsDistance, PonytailLz, DiceLz, YkRotate, MissingBm, ParsleyBitmap, MusicaFrame, SplitZlib, IpqFrame, TanFrame, RioFrame, SpielFrame, MgrFrame, ButterflyRle, UmeScriptLz, ImpFrame, SohfuLz, SophiaHuffman, LoggLz, RareLz, NekoPack4Payload, TriangleBmx, CgfPrefix, LeafADelta, LeafPackSubtract, BlitzBitmap, UnisonLzs, DebonosuDeflate, Cpz2Payload, PngStamp, BlueGaleFrame, MusicaAniFrame, Neko3Words, MicroVisionLz, GmlTable, Md002Payload, PkzPayload, DesertCg, GameSystemCmpLz, PMasterKey, AimsCipher, EveBpr, BonkSlid, SmvFrame, NcName, NcZlib, AdsBlock, NpfPayload, StackMember, AgsiPayload, CatfLz, DpmBytes, SpackLz, OmiPayload, PcsPrefix, UnityTexture, UnityObjectPending, UnityBinEntry, UnityFsData, UnityFsTexture, UnityFsEncryptedText, UnityAudio, MedScript, MedScriptPending, JamMask, FavoriteAcp, WitchPcd, SplushFlk, KoeiPalette, KoeiCipher, WeaponBgr555, LambdaBlocks, MasysAdp, DaiWrapper, NekoGpc7, LeafKcapTarga, TamamoBlock, MgpkPayload, TanukiBlock, VcPayload, CaramelLze, CaramelTz, KogadoLz, KogadoPrefix, KogadoImage, FltZlib, TailCaf, BdfFrame, GanFrame, PbzEntry, FncMrgBlock, FncMcaFrame, GceStream, VafsAudio, DacPayload, MarbleText, PinkyWave, MnpPayload, MnpFrame, SasCode, SasIarFrame, MaikaMk2Payload, StrikesPayload, TopCatScript, TopCatOgg, TopCatImage, TacticsPayload, PcArcGzip, HfaLenZu, HfaDsc, HfaBse, EllefinPayload, FrontWingVav, KidP2t, EntergramQuickLz, KidLnk, DukePrefix, GPlayPayload, CatBinV1, FrontWingTimeLeap, FrontWingTimeLeapParadise, Af01Lz, DiscoverySplit, KurumiMpk, PiasGraph, MipPicture, SasSepPatch, BroccoliDeflate, AnchorFpd, PureMailLz, LiveMakerVf, PaletteChrFrame, PaletteChrBlend, ParsleyCgPicture, XuseWag, KoeArchive, Glib2Entry, OriginHedPicture, EmonScript, EmonHeader, EmonBitmap, AzRotation, AzIsaac, NitroNpaEntry, NitroNpkEntry, RepiPayload, NoaPayload, SakanaPayload, IgsAesPrefix, DxLibLz, DxLibHuffman, PrimelPcf, EaglsCg, EriFrame, AgsAniFrame, TlgQoiLayer, CsafAes, WarcForest, WarcRio, IceTpw, IkuraScript, IdaMember, HypackMariel, HypackCocotte, LightVnMap, NekoNamedDat, NekoPackedOne, NekoPackedTwo, MusicaPazPayload, EvbAplib, AsdKtoolWave, AsdKtoolPicture, MoonhirFpk, HibikiPrefix, PurpleCpzPayload, LucifenLpk, MalieLibp, Giga273, QliePackMember, Unsupported }
+    private enum Storage { Plain, Xor, Zlib, Lzss, Memory, Pcm, Piz, AdvRunSnf, Shs, Ail, Aoi, Huffman, RepeatingMask, Aff, WestGateWave, Dib, SoftpalWord, DigitalLz, IgaXor, RotateTwo, WillPsp, MixwillXor, NitroPrefix, CriLayla, CadathScript, AdsRle, CherryPrefix, CherryScript, FpkZlc, GigaCompound, AquariumLz, AstLzss, AdvScript, Abogado, PajamasScript, EgoScript, AaruRle, Sys98Lzss, GsPayload, LinLzss, UfLzss, AriLzss, KaguyaBmr, ArStored, ArDeflate, GafRaster, FosterFrame, EpkMissing, PenguinIke, LacSpaceLzss, SpScripts, MaikaBits, RiddleBits, WitchGray, EbgRaster, RasterFrame, NegateBytes, SwapNibbles, DetReferences, WarWave, PrefixRiff, SeraphScript, ArchangelScript, MinkScript, PolarisRuns, CsWareWords, RawDeflate, CabinetEntry, VnDictionary, PackageWords, LazyPcm, ActressPayload, ActressChain, AgsProgression, FlyingShine2, UcomPeriodic, TmrScript, UmaWave, RecFrame, LsdExpand, SquadraLz, CarriereLayer, MorningLzss, DjLineMask, YaneHeaderMask, EushullyWave, UranPayload, PandoraPayload, PrefixedFrame, PnaFrame, GameSystemBase, GameSystemLayer, QliePairs, WaveWithFormat, MinaLines, MinaPicture, PatisserieBgra, Fa2Lz, EbisuImage, XuseBitmap, AiryuBitmap, LilimFrame, InvertedZlib, GxpMask, PackDatWords, RfilPrefix, Cpz1Payload, BmMarker, SgsDistance, PonytailLz, DiceLz, YkRotate, MissingBm, ParsleyBitmap, MusicaFrame, SplitZlib, IpqFrame, TanFrame, RioFrame, SpielFrame, MgrFrame, ButterflyRle, UmeScriptLz, ImpFrame, SohfuLz, SophiaHuffman, LoggLz, RareLz, NekoPack4Payload, TriangleBmx, CgfPrefix, LeafADelta, LeafPackSubtract, BlitzBitmap, UnisonLzs, DebonosuDeflate, Cpz2Payload, PngStamp, BlueGaleFrame, MusicaAniFrame, Neko3Words, MicroVisionLz, GmlTable, Md002Payload, PkzPayload, DesertCg, GameSystemCmpLz, PMasterKey, AimsCipher, EveBpr, BonkSlid, SmvFrame, NcName, NcZlib, AdsBlock, NpfPayload, StackMember, AgsiPayload, CatfLz, DpmBytes, SpackLz, OmiPayload, PcsPrefix, UnityTexture, UnityObjectPending, UnityBinEntry, UnityFsData, UnityFsTexture, UnityFsEncryptedText, UnityAudio, MedScript, MedScriptPending, JamMask, FavoriteAcp, WitchPcd, SplushFlk, KoeiPalette, KoeiCipher, WeaponBgr555, LambdaBlocks, MasysAdp, DaiWrapper, NekoGpc7, LeafKcapTarga, TamamoBlock, MgpkPayload, TanukiBlock, VcPayload, CaramelLze, CaramelTz, KogadoLz, KogadoPrefix, KogadoImage, FltZlib, TailCaf, BdfFrame, GanFrame, PbzEntry, FncMrgBlock, FncMcaFrame, GceStream, VafsAudio, DacPayload, MarbleText, PinkyWave, MnpPayload, MnpFrame, SasCode, SasIarFrame, MaikaMk2Payload, StrikesPayload, TopCatScript, TopCatOgg, TopCatImage, TacticsPayload, PcArcGzip, HfaLenZu, HfaDsc, HfaBse, EllefinPayload, FrontWingVav, KidP2t, EntergramQuickLz, KidLnk, DukePrefix, GPlayPayload, CatBinV1, FrontWingTimeLeap, FrontWingTimeLeapParadise, Af01Lz, DiscoverySplit, KurumiMpk, PiasGraph, MipPicture, SasSepPatch, BroccoliDeflate, AnchorFpd, PureMailLz, LiveMakerVf, PaletteChrFrame, PaletteChrBlend, ParsleyCgPicture, XuseWag, KoeArchive, Glib2Entry, OriginHedPicture, EmonScript, EmonHeader, EmonBitmap, AzRotation, AzIsaac, NitroNpaEntry, NitroNpkEntry, RepiPayload, NoaPayload, SakanaPayload, IgsAesPrefix, DxLibLz, DxLibHuffman, PrimelPcf, EaglsCg, EriFrame, AgsAniFrame, TlgQoiLayer, CsafAes, WarcForest, WarcRio, IceTpw, IkuraScript, IdaMember, HypackMariel, HypackCocotte, LightVnMap, NekoNamedDat, NekoPackedOne, NekoPackedTwo, MusicaPazPayload, EvbAplib, AsdKtoolWave, AsdKtoolPicture, MoonhirFpk, HibikiPrefix, PurpleCpzPayload, LucifenLpk, MalieLibp, Giga273, QliePackMember, RbPackMember, SgbPackMember, SolfaSgfFrame, Unsupported }
     private sealed record Entry(string Name,long Offset,long Length,Storage Method=Storage.Plain,int Expanded=0,byte Key=0,byte[]? Buffer=null,int Channels=0,int Bits=0,IReadOnlyList<SourceRegion>? Regions=null,FrameGeometry? Frame=null,string Role="",
-        string? VirtualPathSource=null,string? VirtualPath=null,int? UnityClassId=null,UnityScriptObject? UnityScript=null);
-    private sealed class DirectoryReader(FileStream source, CancellationToken token,string? selectedRoot=null,UnityFsView? bundleView=null):IDisposable
+        string? VirtualPathSource=null,string? VirtualPath=null,int? UnityClassId=null,UnityScriptObject? UnityScript=null,string Issue="");
+    private sealed class DirectoryReader(FileStream source, CancellationToken token, string? selectedRoot = null,
+        UnityFsView? bundleView = null, int? previewSampleLimit = null) : IDisposable
     {
+        private int previewBytesRemaining = LocalArchiveReadBudget.MaxDirectoryBytes;
         internal long Length=>bundleView?.Member.Length??source.Length;
         internal FileStream SourceStream=>source;
         internal string[]? RequiredSourcePaths { get; set; }
         internal UnityFsView? BundleView=>bundleView;
         internal UnityFsPack? UnityBundle {get;set;}
         internal QliePackPayload? QliePayload {get;set;}
+        internal NekoSpriteProfile? NekoSpriteCrypto {get;set;}
         internal PurpleCpzState? PurpleCpzPayload {get;set;}
         internal ConsoleLayArchive? ConsoleLay {get;set;}
         internal LegacyPictures.GaleXFrame[]? GaleXFrames {get;set;}
@@ -981,6 +999,12 @@ internal static partial class LegacyArchives
         internal byte[] Read(long offset,int size,int limit=32*1024*1024)
         {
             Check(offset>=0 && offset<=Length && size>=0 && size<=limit && size<=Length-offset);
+            if (previewSampleLimit.HasValue)
+            {
+                token.ThrowIfCancellationRequested();
+                if (size > previewBytesRemaining) throw new InvalidDataException("本机旧式封包超过累计目录读取预算。");
+                previewBytesRemaining -= size;
+            }
             if(bundleView!=null)return bundleView.Pack.Read(bundleView.Member.Offset+offset,size);
             source.Position=offset;
             var data=new byte[size];source.ReadExactly(data);return data;
@@ -993,11 +1017,11 @@ internal static partial class LegacyArchives
             Check(pos>=0 && pos<end && end<=Length);
             return LegacyArchives.CString(Read(pos,(int)Math.Min(max,end-pos)),true);
         }
-        internal void Add(string name,long pos,long size,Storage method=Storage.Plain,int expanded=0,byte key=0,int channels=0,int bits=0,byte[]? mask=null,IReadOnlyList<SourceRegion>? regions=null,FrameGeometry? frame=null,string role="")
+        internal void Add(string name,long pos,long size,Storage method=Storage.Plain,int expanded=0,byte key=0,int channels=0,int bits=0,byte[]? mask=null,IReadOnlyList<SourceRegion>? regions=null,FrameGeometry? frame=null,string role="",string issue="")
         {
             token.ThrowIfCancellationRequested();
             Check(Rows.Count<200000 && pos>=0 && size>=0 && (regions!=null || pos<=Length && size<=Length-pos));
-            Rows.Add(new(CatalogArchives.SafeName(name),pos,size,method,expanded,key,Buffer:mask,Channels:channels,Bits:bits,Regions:regions,Frame:frame,Role:role));
+            Rows.Add(new(CatalogArchives.SafeName(name),pos,size,method,expanded,key,Buffer:mask,Channels:channels,Bits:bits,Regions:regions,Frame:frame,Role:role,Issue:issue));
         }
         internal void Memory(string name,byte[] bytes)
         {
@@ -1006,6 +1030,7 @@ internal static partial class LegacyArchives
         }
         internal string Auto(string name,long pos,long size)
         {
+            if (previewSampleLimit is int limit && Rows.Count >= limit) return name;
             int end=(int)Math.Min(size,12);
             var h=Read(pos,end);
             string? ext=h.Length>=4 && h[0]==137 && At(h.AsSpan(1),"PNG"u8)?".png":At(h,"RIFF"u8) && end>=12 && At(h.AsSpan(8),"WAVE"u8)?".wav":
@@ -1093,18 +1118,37 @@ internal static partial class LegacyArchives
         else if(key=="LPK")ReadLucifenLpk(reader);
         else if(key=="LIBP")ReadMalieLibp(reader);
         else if(key=="PP/ILLUSION")ReadIllusionPp(reader);
+        else if(key=="FLAT")ReadFlatArchive(reader);
+        else if(key=="HIP/ARC")ReadHipArchive(reader);
+        else if(key=="FAR/DC")ReadMinoriFar(reader);
+        else if(key=="NEKO/SPR")ReadNekoSpriteDat(reader);
+        else if(key=="DPNG/ARC")ReadDpngArchive(reader);
+        else if(key=="SEC4")ReadSolfaSec4(reader);
+        else if(key=="SGF/SAS")ReadSolfaSgf(reader);
+        else if(key=="ARC/ZENOS")ReadRpmZenos(reader);
+        else if(key=="ARCH")ReadZeroNovelArch(reader);
+        else if(key=="PAC/PLANTECH")ReadPlanTechPac(reader);
+        else if(key=="RBPACK")ReadRbPack(reader);
+        else if(key=="SGBPACK")ReadSgbPack(reader);
+        else if(key=="TAD")ReadTad(reader);
         else if(!ReadTable(reader,key))ReadVariable(reader,key);
         Check(reader.Rows.Count>0 || key==UnityGame.Serialized);
     }
 
-    internal static IEnumerable<ResourceSlice> Read(string path,string key,CancellationToken token,Action<string,string,string>? reject,string? root=null)
+    internal static IEnumerable<ResourceSlice> Read(string path,string key,CancellationToken token,Action<string,string,string>? reject,
+        string? root = null, int? previewSampleLimit = null)
     {
         using var source=File.OpenRead(path);
-        using var reader=new DirectoryReader(source,token,root);
+        using var reader=new DirectoryReader(source,token,root,previewSampleLimit: previewSampleLimit);
         Parse(reader,key);
         if(key is "LAY/MAGES" or "MZP")
         {
             foreach(var slice in ReadConsoleLayerPayloads(reader,key,token,reject))yield return slice;
+            yield break;
+        }
+        if(key=="NEKO/SPR")
+        {
+            foreach(var slice in ReadNekoSpriteMembers(reader,token))yield return slice;
             yield break;
         }
         if(key=="GAL/X")
@@ -1124,6 +1168,15 @@ internal static partial class LegacyArchives
         {
             token.ThrowIfCancellationRequested();
             Entry e=reader.Rows[i];
+            if(e.Method==Storage.MusicaPazPayload && (e.Bits&3)!=0 && (e.Bits&4)==0)
+            {
+                yield return new(path,e.Name,e.Offset,e.Channels,Decoder:key)
+                {
+                    ArchiveIndex=i, OriginalName=e.Name, Regions=e.Regions,
+                    OpenPayload=()=>new PazMovieStream(e,token),
+                };
+                continue;
+            }
             byte[]? normalized=null;
             try {
                 normalized=e.Method switch {
@@ -1223,6 +1276,9 @@ internal static partial class LegacyArchives
                     Storage.MusicaPazPayload=>RestoreMusicaPaz(e,token),
                     Storage.PurpleCpzPayload=>RestorePurpleCpz(reader,e,token),
                     Storage.QliePackMember=>RestoreQliePack(reader,i,token),
+                    Storage.RbPackMember=>RestoreRbPackMember(reader,e,token),
+                    Storage.SgbPackMember=>RestoreSgbPackMember(reader,e,token),
+                    Storage.SolfaSgfFrame=>RestoreSolfaSgfFrame(reader.Read(e.Offset,checked((int)e.Length),LegacyCompression.MaxOutput),token),
                     Storage.TacticsPayload=>RestoreTactics(reader.Read(e.Offset,checked((int)e.Length),LegacyCompression.MaxOutput),e.Expanded,e.Buffer,e.Bits==1,token),
                     Storage.SasCode=>RestoreSasCode(reader.Read(e.Offset,checked((int)e.Length),LegacyCompression.MaxOutput),token),
                     Storage.SasIarFrame=>RestoreSasIar(reader.Read(e.Offset,checked((int)e.Length),LegacyCompression.MaxOutput),e.Bits,token),
@@ -1437,13 +1493,13 @@ internal static partial class LegacyArchives
                 key=="ABMP/QLIE" && Path.GetExtension(name).Length==0))
                 name=DecodedMediaName(name,normalized);
             byte[]? previewPng=null;
+            string issue=e.Issue;
             if(key=="DXR" && name.EndsWith(".STXT",StringComparison.Ordinal))name=Path.ChangeExtension(name,".txt");
-            if(key=="SWF" && normalized!=null)
+            if(key=="SWF" && normalized!=null && issue.Length==0)
             {
-                name=SwfMemberName(e,normalized);
-                previewPng=SwfMemberPreview(e,normalized,token);
+                previewPng=SwfMemberPreview(e,normalized,token,out issue);
             }
-            yield return new(path,name,e.Offset,e.Length,normalized,key){OriginalName=e.VirtualPath??e.Name,ArchiveIndex=i,XorKey=e.Method==Storage.Xor?e.Key:(byte)0,Regions=e.Regions,PreviewPng=previewPng,
+            yield return new(path,name,e.Offset,e.Length,normalized,key){OriginalName=e.VirtualPath??e.Name,ArchiveIndex=i,XorKey=e.Method==Storage.Xor?e.Key:(byte)0,Regions=e.Regions,PreviewPng=previewPng,Issue=issue,
                 UnityVirtualPath=e.VirtualPath,UnityPathSource=e.VirtualPathSource,UnityClassId=e.UnityClassId,UnityScript=e.UnityScript,
                 ArchiveLayout=e.Method==Storage.UnityAudio?
                     "Unity AudioClip (83) · FSB5 · "+(reader.UnityBundle!=null?"UnityFS 逻辑偏移":e.Regions is {Count:>0}?

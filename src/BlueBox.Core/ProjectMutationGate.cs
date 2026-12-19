@@ -14,7 +14,11 @@ internal static class ProjectMutationGate
 
     internal static IDisposable EnterTransaction(string root, CancellationToken token) => Enter(root, token, transaction: true);
 
-    private static IDisposable Enter(string root, CancellationToken token, bool transaction)
+    // Inspection must never recover a journal as a side effect of checking whether a stage can be removed.
+    internal static IDisposable EnterReadOnly(string root, CancellationToken token) =>
+        Enter(root, token, transaction: false, readOnly: true);
+
+    private static IDisposable Enter(string root, CancellationToken token, bool transaction, bool readOnly = false)
     {
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         bool isWindows = OperatingSystem.IsWindows();
@@ -35,6 +39,12 @@ internal static class ProjectMutationGate
             }
             catch (AbandonedMutexException) { locked = true; }
             token.ThrowIfCancellationRequested();
+            if (readOnly)
+            {
+                if (activeTransactions?.Contains(root) == true) throw new IOException("项目正在更新。");
+                VerifyNoPendingTransaction(root);
+            }
+            else ProjectCgJournal.Recover(root);
             bool transactionOwner = transaction && (activeTransactions ??= new(Paths)).Add(root);
             return new Lease(mutex, root, transactionOwner);
         }
@@ -51,13 +61,17 @@ internal static class ProjectMutationGate
         VerifyNoPendingTransaction(project.Root);
         var current = ReadCurrent(project.Root);
         if (current == null) return; // Legacy workflows may start from a new in-memory project.
-        if (current.ProjectId != project.Document.ProjectId || !SamePatchHistory(current, project.Document))
+        if (current.ProjectId != project.Document.ProjectId || !SamePatchHistory(current, project.Document) ||
+            current.CoExtraction?.HostEvidence?.CgCoverage?.ResumeCatalogSha256 !=
+                project.Document.CoExtraction?.HostEvidence?.CgCoverage?.ResumeCatalogSha256)
             throw new InvalidDataException("项目清单或补丁历史已经改变，请重新打开项目后重试。");
     }
 
     internal static void VerifyNoPendingTransaction(string root)
     {
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (ProjectCgJournal.Pending(root))
+            throw new InvalidDataException("项目有未完成的 CG 续合事务，请重新打开项目后重试。");
         if (activeTransactions?.Contains(root) != true && new CoExtractionPatchSnapshots(root).HasPending())
             throw new InvalidDataException("项目有尚未完成的补丁事务。请运行 patch 或 rollback 恢复后重试。");
     }

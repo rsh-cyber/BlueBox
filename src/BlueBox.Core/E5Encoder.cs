@@ -31,16 +31,16 @@ internal sealed class E5Encoder : IDisposable
         return path;
     }
 
-    internal long[] Tokens(string text){
-        var pieces=tokenizer.Encode("query: "+text,true).First().Ids;
+    internal long[] Tokens(string text, bool passage = false){
+        var pieces=tokenizer.Encode((passage ? "passage: " : "query: ")+text,true).First().Ids;
         var ids=pieces.Take(MaxLength).Select(i=>(long)i).ToArray();
         ids[^1]=2; // Preserve the XLM-R end token when truncating.
         return ids;
     }
 
-    internal Dictionary<string,float[]> Encode(IEnumerable<string> texts,CancellationToken token){
+    internal Dictionary<string,float[]> Encode(IEnumerable<string> texts,CancellationToken token, bool passage = false){
         var vectors=new Dictionary<string,float[]>(StringComparer.Ordinal);
-        var items=texts.Distinct(StringComparer.Ordinal).Select(t=>(Text:t,Ids:Tokens(t))).OrderBy(t=>t.Ids.Length);
+        var items=texts.Distinct(StringComparer.Ordinal).Select(t=>(Text:t,Ids:Tokens(t, passage))).OrderBy(t=>t.Ids.Length);
         foreach(var batch in items.Chunk(16)){
             token.ThrowIfCancellationRequested();
             int width=batch[^1].Ids.Length;long[] shape=[batch.Length,width];

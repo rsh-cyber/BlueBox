@@ -88,10 +88,15 @@ internal static class MngImageFiles
 
 internal static partial class LegacyPictures
 {
-    private static (byte[] Body,string Ext) ReadFirstMngPicture(byte[] data,CancellationToken token)
+    private static (byte[] Body,string Ext) ReadFirstMngPicture(byte[] data,CancellationToken token,bool singleRaster=false)
     {
         using var stream=new MemoryStream(data,false);
-        var first=MngImageFiles.ReadFrames(stream,token)[0];
+        var frames=MngImageFiles.ReadFrames(stream,token);
+        if(singleRaster && frames.Count!=1)throw MultipleRasters();
+        var first=frames[0];
+        if(singleRaster && (first.Start!=48 || first.Start+first.Length!=data.Length-12 ||
+            !data.AsSpan(16,8).SequenceEqual(data.AsSpan((int)first.Start+8,8))))
+            throw new InvalidDataException("单帧 MNG 必须包含一个无附加控制块的全画布 PNG。");
         byte[] png=new byte[checked(8+(int)first.Length)];
         MngImageFiles.PngSignature.CopyTo(png);
         data.AsSpan((int)first.Start,(int)first.Length).CopyTo(png.AsSpan(8));

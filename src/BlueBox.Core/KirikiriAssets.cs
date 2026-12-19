@@ -68,11 +68,12 @@ internal static class KirikiriAssets
         string ext=Path.GetExtension(name).ToLowerInvariant();
         if(name.EndsWith(".vol.csv",StringComparison.OrdinalIgnoreCase))
             return IsLipAmplitudeTable(rawPath,root)?("metadata",LipDataCategory):null;
-        if(ext is not (".sli" or ".amv" or ".pimg" or ".psb") || !SafeFiles.Within(rawPath,root))return null;
+        if(ext is not (".sli" or ".txt" or ".amv" or ".pimg" or ".psb") || !SafeFiles.Within(rawPath,root))return null;
         try {
             using var file=File.OpenRead(rawPath); Span<byte> header=stackalloc byte[16];
             int count=file.ReadAtLeast(header,header.Length,false);var h=header[..count];
-            if(ext==".sli" && (h.StartsWith("#2.00\n"u8)||h.StartsWith("#2.00\r\n"u8)))return ("metadata","音频循环标记");
+            if(ext is ".sli" or ".txt" && KirikiriSoundLoop.Candidate(h) &&
+                KirikiriSoundLoop.Matches(file, ext == ".sli", default))return ("metadata",KirikiriSoundLoop.Category);
             if(ext==".amv" && count>=16 && h.StartsWith("AJPM"u8)
                 && System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(h[4..])==file.Length)return ("animation","引擎动画");
             if(ext==".psb" && count==16){

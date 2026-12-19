@@ -25,7 +25,7 @@ internal static class WebpImages
         return ReadInfo(file, token);
     }
 
-    private static (int Width, int Height, bool Animated) ReadInfo(Stream file, CancellationToken token)
+    internal static (int Width, int Height, bool Animated) ReadInfo(Stream file, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         Require(file.Length <= KirikiriMedia.MaxWebpBytes, "压缩长度超出预算。");

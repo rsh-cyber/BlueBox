@@ -251,43 +251,64 @@ internal static partial class LegacyArchives
 
     private static readonly int[] RpmNameWidths=[32,24,16];
 
-    private static void ReadRpmArchive(DirectoryReader reader)
+    // Zenos uses the original RPM index cipher and compression with 16-byte names and no flags field.
+    private static void ReadRpmZenos(DirectoryReader reader) => ReadRpmArchive(reader, zenos: true);
+
+    private static void ReadRpmArchive(DirectoryReader reader,bool zenos=false)
     {
         int count=Count(reader.Dword(0));
         Check(4+28L*count<reader.Length);
         int indexOffset=4;
         bool packed=true;
-        var scheme=FindRpmArchiveKey(reader,count,indexOffset);
-        if(scheme.Key==null)
+        ReadOnlySpan<int> widths=zenos ? [16] : RpmNameWidths;
+        var scheme=FindRpmArchiveKey(reader,count,indexOffset,widths);
+        if(scheme.Key==null && !zenos)
         {
             uint flag=reader.Dword(4);
             Check(flag<=1);
             packed=flag!=0;
             indexOffset=8;
-            scheme=FindRpmArchiveKey(reader,count,indexOffset);
+            scheme=FindRpmArchiveKey(reader,count,indexOffset,widths);
         }
         byte[] key=scheme.Key??throw new InvalidDataException("无法从 RPM 索引恢复旋转密钥");
         int width=scheme.Width,rowLength=width+12;
         var table=reader.Read(indexOffset,count*rowLength);
         long minimum=indexOffset+table.Length;
-        for(int i=0;i<table.Length;i++)table[i]=(byte)(table[i]+key[i%key.Length]);
+        for(int i=0;i<table.Length;i++)
+        {
+            if((i&0xffff)==0)reader.Cancellation.ThrowIfCancellationRequested();
+            table[i]=(byte)(table[i]+key[i%key.Length]);
+        }
         Check(U32(table.AsSpan(width+8))==minimum);
+        var names=zenos?new HashSet<string>(StringComparer.OrdinalIgnoreCase):null;
         for(int i=0;i<count;i++)
         {
             var row=table.AsSpan(i*rowLength,rowLength);
-            string name=CString(row[..width]);
+            string name=CString(row[..width],terminated:zenos);
             long length=U32(row[(width+4)..]),offset=U32(row[(width+8)..]);
             Check(length==0 || offset>=minimum);
-            reader.Add(name,length==0?minimum:offset,length,length>0 && packed?Storage.Lzss:Storage.Plain);
+            int expanded=0;
+            if(zenos)
+            {
+                Check(names!.Add(CatalogArchives.SafeName(name)));
+                if(length>0)
+                {
+                    Check(length<=LegacyCompression.MaxOutput);
+                    expanded=OutputLength(U32(row[width..]));
+                }
+            }
+            reader.Add(name,length==0?minimum:offset,length,length>0 && packed?Storage.Lzss:Storage.Plain,expanded);
         }
     }
 
-    private static (int Width,byte[]? Key) FindRpmArchiveKey(DirectoryReader reader,int count,int indexOffset)
+    private static (int Width,byte[]? Key) FindRpmArchiveKey(
+        DirectoryReader reader,int count,int indexOffset,ReadOnlySpan<int> widths)
     {
-        if(reader.Length<indexOffset+44)return default;
-        var first=reader.Read(indexOffset,44).AsSpan();
+        int firstLength=widths[0]+12;
+        if(reader.Length<indexOffset+firstLength)return default;
+        var first=reader.Read(indexOffset,firstLength).AsSpan();
         Span<byte> pattern=stackalloc byte[4];
-        foreach(int width in RpmNameWidths)
+        foreach(int width in widths)
         {
             int firstOffset=indexOffset+count*(width+12);
             if(firstOffset>=reader.Length)continue;

@@ -38,47 +38,25 @@ internal static partial class Xp3CxGarbroProfiles
         }
         if (xp3 == null) return new(profiles, 0);
 
-        int rejected = 0;
-        var byteXorProfiles = new List<IXp3PayloadProfile>();
+        int rejected = 0, unknown = 0, supplied = 0;
+        var classes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (title, value) in StringDictionary(reader, xp3, "KnownSchemes", KiriKiri + "ICrypt", 4096))
         {
             token.ThrowIfCancellationRequested();
+            supplied++;
             if (reader.Resolve(value) is not ClassNode profile) { rejected++; continue; }
-            Xp3ByteXorKind? kind = profile.Layout.Name switch
-            {
-                KiriKiri + "XorCrypt" => Xp3ByteXorKind.XorCrypt,
-                KiriKiri + "HashCrypt" => Xp3ByteXorKind.HashCrypt,
-                KiriKiri + "HybridCrypt" => Xp3ByteXorKind.HybridCrypt,
-                KiriKiri + "FestivalCrypt" => Xp3ByteXorKind.FestivalCrypt,
-                _ => null
-            };
-            if (kind is { } xor)
-            {
-                if (ReadByteXorProfile(reader, profile, title, xor) is { } usableXor) byteXorProfiles.Add(usableXor);
-                else rejected++;
-            }
-            else if (profile.Layout.Name is not (CxEncryption or CxScheme or NekoWorksCrypt)) continue;
-            else if (ReadProfile(reader, profile, title) is { } usable) profiles.Add(usable);
+            string type = profile.Layout.Name;
+            classes.Add(type);
+            IXp3PayloadProfile? usable;
+            if (ModernKind(type) is { } modern) usable = ReadModernProfile(reader, profile, title, modern);
+            else if (type is CxEncryption or CxScheme or NekoWorksCrypt) usable = ReadProfile(reader, profile, title);
+            else if (ClassicKind(type) is not Xp3ClassicKind.Unknown and var classic)
+                usable = ReadClassicProfile(reader, profile, title, classic);
+            else { unknown++; continue; }
+            if (usable != null) profiles.Add(usable);
             else rejected++;
         }
-        // Keep admission order for the existing families when the external catalog reaches its limit.
-        profiles.AddRange(byteXorProfiles);
-        return new(profiles, rejected);
-    }
-
-    private static Xp3ByteXorProfile? ReadByteXorProfile(NrbfReader reader, ClassNode profile, string title, Xp3ByteXorKind kind)
-    {
-        if (!reader.HasLibrary(profile, "ArcFormats") || !Xp3CxCatalog.ValidTitle(title) ||
-            profile.TryGet("ICrypt+<ObfuscatedIndex>k__BackingField", out var index) && (index.Primitive != 1 || index.Data != 0))
-            return null;
-
-        byte key = 0;
-        if (kind == Xp3ByteXorKind.XorCrypt)
-        {
-            if (!profile.TryGet("m_key", out var field) || field.Primitive != 2) return null;
-            key = (byte)field.Data;
-        }
-        return new(kind, key, title);
+        return new(profiles, rejected) { SourceRows = supplied, SourceClasses = classes.Count, UnknownRows = unknown };
     }
 
     private static IXp3PayloadProfile? ReadProfile(NrbfReader reader, ClassNode profile, string title)
@@ -124,7 +102,7 @@ internal static partial class Xp3CxGarbroProfiles
             yield break;
         }
         if (reader.Resolve(pairs) is not ArrayNode { IsVector: true, Items: { } items, Element: { Kind: 3, Name: { } type } } ||
-            !StringKeyedType(type, "KeyValuePair", itemType) || items.Length > maxItems || items.Length > hashSize.Data)
+            !StringKeyedType(type, "KeyValuePair", itemType) || items.Length > maxItems || (ulong)items.Length > hashSize.Data)
             throw new InvalidDataException("GARbroDB 字典项超出范围或类型无效。");
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in items)

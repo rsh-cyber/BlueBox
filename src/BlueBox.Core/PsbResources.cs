@@ -24,7 +24,10 @@ internal static partial class PsbResources
     private const int MaxIndexLength=32*1024*1024;
     private const int MaxDataLength=128*1024*1024;
     private sealed record ResourceIndex(List<PsbResourceEntry> Entries,PsbModelMetadata? Model,byte[]? ClearedIndex,
-        Func<IReadOnlyDictionary<string,object?>>? Pose);
+        Func<IReadOnlyDictionary<string,object?>>? Pose, PimgContainer? Pimg = null)
+    {
+        public bool HasEntries => Entries.Count > 0 || Pimg != null;
+    }
     private static readonly uint[] TableKeys=[970396437,742877301,1308327063,391022973,695532908,149203383,189014298,
         1679359657,1195030893,640493411,1143812729,946443172,439510497];
     private static readonly byte[] PngSignature=[137,80,78,71,13,10,26,10];
@@ -57,38 +60,46 @@ internal static partial class PsbResources
         Action<string,string,string> reject) =>
         ReadContainer(input,path,"",Path.GetFileName(path),0,input.Length,false,false,token,reject,standaloneDecode:true);
 
-    internal static IEnumerable<ResourceSlice> Expand(IEnumerable<ResourceSlice> slices,CancellationToken token,Action<string,string,string> reject)
+    internal static IEnumerable<ResourceSlice> Expand(IEnumerable<ResourceSlice> slices,CancellationToken token,Action<string,string,string> reject,
+        Action<string,string,string,string,string>? nestedFailure = null)
     {
         foreach(var original in slices)
         {
             yield return original;
             if(original.Decoder is Tag or ModelSourceTag or ViewerModelTag || !KnownExtension(Path.GetExtension(original.Name)) ||
-                original.Regions!=null || original.XorKey!=0)continue;
+                original.Regions!=null || original.OpenPayload!=null || original.XorKey!=0)continue;
             token.ThrowIfCancellationRequested();
             using Stream input=original.Decoded!=null?new MemoryStream(original.Decoded,false):File.OpenRead(original.Source);
             long offset=original.Decoded!=null?0:original.Offset;
             long length=original.Decoded?.LongLength??original.Length;
             if(length<4 || offset<0 || offset>input.Length || length>input.Length-offset)continue;
             foreach(var slice in ReadContainer(input,original.Source,original.Name+".layers/",original.Name,offset,length,
-                original.Decoded==null,true,token,reject,original.Offset))yield return slice;
+                original.Decoded==null,true,token,reject,original.Offset,nestedFailure:nestedFailure))yield return slice;
         }
     }
 
     private static IEnumerable<ResourceSlice> ReadContainer(Stream input,string path,string prefix,string container,long offset,long length,
         bool direct,bool optional,CancellationToken token,Action<string,string,string>? reject,long sourceOffset=0,
-        bool standaloneDecode=false)
+        bool standaloneDecode=false,Action<string,string,string,string,string>? nestedFailure=null)
     {
+        void Fail(string member, string stage, Exception error)
+        {
+            if (nestedFailure != null) nestedFailure(path,member,error.Message,container,stage);
+            else reject?.Invoke(path,member,error.Message);
+        }
+        string indexStage = "psb-wrapper";
         MemoryStream? expanded=null;
         ResourceIndex? index=null;
         try
         {
             if(optional && !Matches(ReadRange(input,offset,4),Path.GetExtension(container)))yield break;
             expanded=Unwrap(input,offset,length,token);
+            indexStage = "psb-index";
             bool includeModel=standaloneDecode || Path.GetExtension(container).Equals(".psb",StringComparison.OrdinalIgnoreCase);
             index=expanded!=null?ReadIndex(expanded,0,expanded.Length,includeModel,token):
                 ReadIndex(input,offset,length,includeModel,token);
         }
-        catch(Exception ex) when(ParseError(ex)){reject?.Invoke(path,container,ex.Message);}
+        catch(Exception ex) when(ParseError(ex)){Fail(container,indexStage,ex);}
         using var owned=expanded;
         if(index==null || index.Entries.Count==0)yield break;
         var entries=index.Entries;
@@ -128,7 +139,7 @@ internal static partial class PsbResources
                     if(entry.TextureSource is {} reference)textureSources?.Add(reference,entry);
                 }
             }
-            catch(Exception ex) when(ParseError(ex)){reject?.Invoke(path,prefix+entry.Name,ex.Message);}
+            catch(Exception ex) when(ParseError(ex)){Fail(prefix+entry.Name,"psb-layer",ex);}
             if(slice!=null)yield return slice;
         }
         if(model!=null && textures is {Count:>0})
@@ -152,7 +163,7 @@ internal static partial class PsbResources
                         ParentResource=parent,OriginalName=ViewerModelFileName
                     };
                 }
-                catch(Exception ex) when(ParseError(ex)){reject?.Invoke(path,prefix+ViewerModelFileName,ex.Message);}
+                catch(Exception ex) when(ParseError(ex)){Fail(prefix+ViewerModelFileName,"psb-viewer",ex);}
             }
             if(viewer!=null)yield return viewer;
             var composed=ComposePreview(index.Pose,textureSources,reader,start,modelLength,token);
@@ -262,7 +273,11 @@ internal static partial class PsbResources
     private static List<PsbResourceEntry> Index(Stream input,long start,long length,CancellationToken token) =>
         ReadIndex(input,start,length,false,token).Entries;
 
-    private static ResourceIndex ReadIndex(Stream input,long start,long length,bool includeModel,CancellationToken token)
+    internal static PimgContainer ReadPimg(Stream input, CancellationToken token) =>
+        ReadIndex(input, 0, input.Length, false, token, pimg: true).Pimg ?? throw Bad("缺少图层索引。");
+
+    private static ResourceIndex ReadIndex(Stream input,long start,long length,bool includeModel,CancellationToken token,
+        bool pimg = false)
     {
         if(start<0 || start>input.Length || length<40 || length>input.Length-start)throw Bad("容器头或边界不符。");
         var initial=ReadRange(input,start,(int)Math.Min(length,56));
@@ -288,16 +303,25 @@ internal static partial class PsbResources
                 if(first<minimum || stop<=first || stop>limit)throw Bad("保护表范围越界。");
                 protection.Apply(index.AsSpan(first,stop-first),token);
             }
+            if (pimg) return new([], null, null, null, PsbScenario.ReadPimgIndex(index, input, version, token));
             var entries=PsbScenario.ReadResourceIndex(index,length,version,includeModel,token,out var model,out bool embeddedTextures,out var pose);
             return new(entries,model,version==2 && mask==2 && (flags&1)==0 && model!=null && embeddedTextures?index:null,pose);
         }
 
+        // Some repacked v3 images retain the header mask flag after the offsets
+        // have been restored. Verify their checksum before trying the plain index.
+        bool plainV3Header=version==3 && flags==1 &&
+            MappedPayload.Adler(initial.AsSpan(8,32))==BinaryPrimitives.ReadUInt32LittleEndian(initial.AsSpan(40));
         InvalidDataException? error=null;
-        if(flags==0 || version==2)
+        if(flags==0 || version==2 || plainV3Header)
         {
-            try{return ReadTables(0,0);}
-            catch(InvalidDataException ex){error=ex;}
-            catch(DecoderFallbackException) when(version==2){error=Bad("明文名称表无效。");}
+            try
+            {
+                var plain=ReadTables(0,0);
+                if(!plainV3Header || plain.HasEntries)return plain;
+            }
+            catch(InvalidDataException ex) when(ex.Message != "not-pimg"){error=ex;}
+            catch(DecoderFallbackException) when(version==2 || plainV3Header){error=Bad("明文名称表无效。");}
         }
         if(flags!=0 || version==2)
         {
@@ -307,9 +331,9 @@ internal static partial class PsbResources
                 try
                 {
                     var result=ReadTables(mask,key);
-                    if(result.Entries.Count>0)return result;
+                    if(result.HasEntries)return result;
                 }
-                catch(InvalidDataException ex){error??=ex;}
+                catch(InvalidDataException ex) when(ex.Message != "not-pimg"){error??=ex;}
                 catch(DecoderFallbackException){}
             }
             if(version==2 && RecoverLegacyV2Index(input,start,length,initial,ReadTables,token) is {} recovered)return recovered;
@@ -360,7 +384,7 @@ internal static partial class PsbResources
                 try
                 {
                     var result=readTables(2,key);
-                    if(result.Entries.Count>0)return result;
+                    if(result.HasEntries)return result;
                 }
                 catch(InvalidDataException){}
                 catch(DecoderFallbackException){}

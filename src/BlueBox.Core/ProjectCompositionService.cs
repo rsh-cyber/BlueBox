@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace BlueBox.Core.Workflows;
 
-/// <summary>User-confirmed layer recipes, with a managed PNG renderer for headless tools.</summary>
+/// <summary>Manual and verified PBD layer recipes, with a managed PNG renderer for headless tools.</summary>
 public static class ProjectCompositionService
 {
     private const string MultiAlpha = "multi-alpha";
@@ -18,6 +18,8 @@ public static class ProjectCompositionService
     {
         if (project.Document.Imported) return "当前为只读导入结果。本版仅在蓝匣原生项目内保存配方和合成立绘。";
         var count = project.Document.CompositionRecipes.Count;
+        int automatic = project.Document.CompositionRecipes.Count(r => r.Source == KirikiriStandRecipes.Source);
+        if (automatic != 0) return $"已登记 PBD 立绘配方 {automatic} 个，用户确认配方 {count - automatic} 个。合成时将重新核对原件和图层。";
         if (count > 0) return "本游戏已保存 " + count + " 个确认配方，可在解包整理后自动生成。";
         if ((layers ?? Layers(project).Count) >= 2) return "本游戏有可用立绘图层；尚无自动配方。可在下方选择本游戏图层并保存组合。";
         if (unconvertedPgd ?? project.Assets.Any(a => a.Name.EndsWith(".pgd", StringComparison.OrdinalIgnoreCase) && !a.CanPreview))
@@ -106,12 +108,18 @@ public static class ProjectCompositionService
         return new() { ProjectId = project.Document.ProjectId, Name = SafeFiles.Slug(name), Method = MultiAlpha, Layers = specs };
     }
 
-    public static IReadOnlyList<PortraitStackLayer> ResolveMulti(ProjectSession project, CompositionRecipe recipe, bool checkHashes = true)
+    public static IReadOnlyList<PortraitStackLayer> ResolveMulti(ProjectSession project, CompositionRecipe recipe, bool checkHashes = true) =>
+        ResolveMulti(project, recipe, checkHashes, default);
+
+    private static IReadOnlyList<PortraitStackLayer> ResolveMulti(ProjectSession project, CompositionRecipe recipe, bool checkHashes,
+        CancellationToken token)
     {
         if (project.Document.Imported) throw new InvalidOperationException("已有结果为只读，请使用蓝匣原生解包项目。");
         if (recipe.ProjectId != project.Document.ProjectId) throw new InvalidDataException("该配方属于另一个游戏项目。");
-        if (recipe.Method != MultiAlpha || recipe.Source != "user-confirmed")
-            throw new NotSupportedException("此处仅支持用户确认的多层 alpha 配方。");
+        if (recipe.Method != MultiAlpha || recipe.Source is not ("user-confirmed" or KirikiriStandRecipes.Source))
+            throw new NotSupportedException("此处仅支持用户确认或已经核验的 PBD 多层 alpha 配方。");
+        if (recipe.Source == KirikiriStandRecipes.Source && !KirikiriStandRecipes.Matches(project, recipe, token))
+            throw new InvalidDataException("PBD 立绘表、图层或对应关系未通过复核。");
         if (!Guid.TryParseExact(recipe.Id, "N", out _)) throw new InvalidDataException("配方标识无效。");
         if (recipe.Layers is not { Count: > 0 } specs) throw new InvalidDataException("多层配方没有图层。");
 
@@ -381,7 +389,7 @@ public static class ProjectCompositionService
         Func<IReadOnlyList<PortraitStackLayer>, CancellationToken, byte[]>? render, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var image = (render ?? MultiLayerPortraitComposer.RenderPng)(ResolveMulti(project, recipe), token);
+        var image = (render ?? MultiLayerPortraitComposer.RenderPng)(ResolveMulti(project, recipe, true, token), token);
         token.ThrowIfCancellationRequested();
         return image;
     }

@@ -12,6 +12,22 @@ internal static class KirikiriPbdReader
     private const int MaxDepth = 64;
     private static readonly Encoding Utf16 = new UnicodeEncoding(false, false, true);
 
+    internal static bool HasHeader(ReadOnlySpan<byte> header) =>
+        header.StartsWith("TJS/4s0\0"u8) || header.StartsWith("TJS/ns0\0"u8);
+
+    internal static object? Read(Stream input, CancellationToken token)
+    {
+        if (input.Length is < HeaderSize or > MaxInputBytes) throw Invalid("文件长度不在支持范围内。");
+        input.Position = 0;
+        byte[] bytes = new byte[(int)input.Length];
+        for (int i = 0; i < bytes.Length; i += 65536)
+        {
+            token.ThrowIfCancellationRequested();
+            input.ReadExactly(bytes.AsSpan(i, Math.Min(65536, bytes.Length - i)));
+        }
+        return Read(bytes, token);
+    }
+
     internal static object? Read(ReadOnlySpan<byte> bytes, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();

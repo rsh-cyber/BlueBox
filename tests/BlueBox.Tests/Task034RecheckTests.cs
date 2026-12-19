@@ -23,8 +23,16 @@ internal static class Task034RecheckTests
                 window.DisplaySession(previous);
                 var button = (Button)window.FindName("RecheckButton");
                 Require(button.Visibility == Visibility.Visible && button.IsEnabled, "仅重整的原生项目未开放复查。");
+                bool confirmed = false;
+                window.ConfirmLegacyRecheck = () => confirmed = true;
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var menu = button.ContextMenu!;
+                Require(menu.IsOpen, "复查菜单未打开。");
+                var resume = menu.Items.OfType<MenuItem>().Single(item => item.Tag as string == "resume");
+                menu.IsOpen = false;
+                resume.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 untilIdle(window);
+                Require(confirmed, "旧项目未确认即开始补提。");
                 var completed = ProjectRepository.Open(output);
                 var coverage = completed.Document.PackageCoverage.Single();
                 Require(completed.Document.ProjectId == previous.Document.ProjectId && window.CurrentSession?.Root == output,

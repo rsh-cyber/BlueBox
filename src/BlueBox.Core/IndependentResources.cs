@@ -7,10 +7,18 @@ internal static class IndependentResources
     private const string NativeLooseMedia = "原生散装媒体";
     static bool IsPortable(string engine) => engine is "catalog-archives" or "advdx" or "reallive-voice";
     static readonly HashSet<string> Loose = new(StringComparer.OrdinalIgnoreCase){".png",".wav",".mp3",".ogg",".opus",".wma",".bmp",".jpg",".jpeg"};
+    private static bool IsArchiveExtension(string extension) => extension is ".pak" or ".arc" or ".dat" or ".xp3" or ".bin" or ".fpk";
+
+    private static HashSet<string> ReadableSources(ScanInventory scan) =>
+        scan.Findings.Where(f=>f.NativeReadable || f.Coverage is {DirectoryReadable:true})
+            .Select(f=>f.File.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     internal static void Attach(ScanInventory scan,List<GameCandidate> games)
     {
         var sources=scan.Findings.Where(f=>f.NativeReadable && IsPortable(f.EngineId)).ToLookup(scan.RootFor,StringComparer.OrdinalIgnoreCase);
+        var readable=ReadableSources(scan);
+        var unread=scan.Findings.Where(f=>f is {EngineId:"",Role:"archive",Strong:true,ReaderKey:not null} && !readable.Contains(f.File.Path))
+            .ToLookup(scan.RootFor,StringComparer.OrdinalIgnoreCase);
         var roots=games.Select(g=>g.Root).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var owners=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         string Owner(ScanFile file)
@@ -21,8 +29,9 @@ internal static class IndependentResources
                 owner=Path.GetDirectoryName(owner)!;
             return owners[file.Directory]=owner;
         }
-        var files=scan.Files.Where(f=>Loose.Contains(f.Extension) || f.Extension is ".pak" or ".arc" or ".dat" or ".xp3" or ".bin")
+        var files=scan.Files.Where(f=>Loose.Contains(f.Extension) || IsArchiveExtension(f.Extension))
             .ToLookup(Owner,StringComparer.OrdinalIgnoreCase);
+        var trials=scan.Report.ReaderTrials.ToLookup(t=>t.Source,StringComparer.OrdinalIgnoreCase);
         var nativeMedia = games.Any(game => StaticScenarioFiles.Profile(game) != null)
             ? scan.Files.Where(file => AssetKinds.Classify(file.Name).Kind is "image" or "audio" ||
                 file.Extension is ".mid" or ".midi")
@@ -43,12 +52,19 @@ internal static class IndependentResources
                     if(f.Format is "WAV" or "OGG" or "MP3" or "PNG" or "BMP" or "JPEG" && game.CanExtract && game.EngineId is "avg32" or "reallive" or "systemnnn" or "bruns")continue;
                     if(game.EngineId=="reallive" && f.Format=="OVK" && game.Packages.Contains(f.File.Path))continue;
                     game.IndependentSources[f.File.Path]=f.ReaderKey??f.Format;
+                    if (f.DiscCompanions is { } discCompanions) game.DiscCompanions[f.File.Path] = discCompanions;
+                    if (f.OpticalDisc is { } disc) game.OpticalDiscs.Add(disc);
                     game.Packages.Remove(f.File.Path);
                     game.PackageCoverage.RemoveAll(row=>ScanInventory.Same(Path.Combine(game.Root,row.Source),f.File.Path));
                     game.PackageCoverage.AddRange(PackageCoverage.ForScan(game.Root,[f]));
                     game.EstimatedEntries+=f.Entries;
                     var source=Path.GetRelativePath(scan.Selected,f.File.Path);
                     foreach(var trial in scan.Report.ReaderTrials.Where(t=>t.Source==source && !game.ReaderTrials.Contains(t)))game.ReaderTrials.Add(trial);
+                }
+                if(unread.Contains(group.Key))
+                {
+                    var covered=game.PackageCoverage.Select(row=>row.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    game.PackageCoverage.AddRange(PackageCoverage.ForScan(game.Root,unread[group.Key]).Where(row=>covered.Add(row.Source)));
                 }
                 if (game.CanExtract && StaticScenarioFiles.Profile(game) is { } profile && nativeMedia != null)
                 {
@@ -63,7 +79,7 @@ internal static class IndependentResources
                 }
                 bool includeUnclaimed=game.EngineId is "kinetic" or "kirikiri" ||
                     (IsPortable(game.EngineId) && game.CanExtract) || !game.CanExtract || banks.Count>0 && game.IndependentSources.Count>0;
-                if(includeUnclaimed || game.EngineId=="bgi")
+                if(includeUnclaimed || game.EngineId=="bgi" || files[group.Key].Any(f=>f.Extension==".fpk"))
                 {
                     if(game.EngineId=="reallive-voice" && banks.Any(f=>f.Format=="NWK"))
                         game.Engine=banks.Any(f=>f.Format=="OVK")?"RealLive / OVK + NWK":"RealLive / NWK";
@@ -76,13 +92,9 @@ internal static class IndependentResources
                         if(!known.Contains(f.Path) && !game.IndependentSources.ContainsKey(f.Path) && Loose.Contains(f.Extension) && (game.EngineId is "kinetic" or "kirikiri" || IsPortable(game.EngineId) || !game.CanExtract) &&
                            !(game.CanTrial && f.Length<=8*1024*1024 && f.Extension is ".png" or ".wav"))
                             { game.IndependentSources[f.Path]="散装媒体"; game.EstimatedEntries++; }
-                        if(f.Extension is not (".pak" or ".arc" or ".dat" or ".xp3" or ".bin"))continue;
-                        if(!includeUnclaimed && f.Extension!=".arc")continue;
-                        string relative=Path.GetRelativePath(game.Root,f.Path);
-                        if(f.AuxiliaryText!=null || known.Contains(f.Path) || companions.Contains(f.Path) || game.PackageCoverage.Any(row=>row.Source.Equals(relative,StringComparison.OrdinalIgnoreCase)) ||
-                            IsUninstallList(f) || IsInnoUninstallLog(scan,f) || IsYurisConfiguration(scan,game,f))continue;
-                        game.PackageCoverage.Add(new(){Source=relative,Format="待识别封包",Warning="未确认此来源的目录结构"});
                     }
+                    AddUnclaimedCoverage(scan,game,files[group.Key].Where(f=>includeUnclaimed || f.Extension==".fpk" ||
+                        game.EngineId=="bgi" && f.Extension==".arc"),readable,known,companions,trials);
                 }
                 if(banks.Any(f=>f.Format=="NWK"))
                 {
@@ -98,6 +110,69 @@ internal static class IndependentResources
             }
             if(sources[group.Key].Any())
                 foreach(var other in portable.Except(targets))games.Remove(other);
+        }
+    }
+
+    internal static void AttachTrialCoverage(ScanInventory scan,GameCandidate game) =>
+        AddUnclaimedCoverage(scan,game,scan.Files,ReadableSources(scan),new(StringComparer.OrdinalIgnoreCase),
+            new(StringComparer.OrdinalIgnoreCase),scan.Report.ReaderTrials.ToLookup(t=>t.Source,StringComparer.OrdinalIgnoreCase));
+
+    private static void AddUnclaimedCoverage(ScanInventory scan,GameCandidate game,IEnumerable<ScanFile> files,
+        HashSet<string> readable,HashSet<string> known,HashSet<string> companions,ILookup<string,ReaderTrial> trials)
+    {
+        var covered=game.PackageCoverage.Select(row=>row.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var seenTrials=game.ReaderTrials.ToHashSet();
+        foreach(var file in files)
+        {
+            scan.Token.ThrowIfCancellationRequested();
+            if(!IsArchiveExtension(file.Extension) || file.AuxiliaryText!=null || known.Contains(file.Path) ||
+                readable.Contains(file.Path) || companions.Contains(file.Path) || game.IndependentSources.ContainsKey(file.Path))continue;
+            string relative=Path.GetRelativePath(game.Root,file.Path);
+            if (covered.Contains(relative)) continue;
+            string? auxiliary = IsUninstallList(file) ? "卸载文件清单" :
+                IsInnoUninstallLog(scan,file) ? "已校验的 Inno Setup 卸载记录" :
+                IsYurisConfiguration(scan,game,file) ? "已核对的 YU-RIS 设置记录" : null;
+            if (auxiliary != null)
+            {
+                game.AuxiliarySources[relative] = auxiliary;
+                continue;
+            }
+            covered.Add(relative);
+            var row=new PackageCoverage {Source=relative,Format="待识别封包",Warning="未确认此来源的目录结构",FileSize=file.Length};
+            AttachHeaderFingerprint(scan,file,row);
+            game.PackageCoverage.Add(row);
+            game.ReaderTrials.AddRange(trials[Path.GetRelativePath(scan.Selected,file.Path)].Where(seenTrials.Add));
+        }
+    }
+
+    private static void AttachHeaderFingerprint(ScanInventory scan,ScanFile file,PackageCoverage row)
+    {
+        int expected=(int)Math.Min(16,file.Length);
+        byte[] header=scan.Read(file,0,expected);
+        if(header.Length!=expected)return;
+        row.HeaderHex=Convert.ToHexString(header);
+        if (header.Length > 0)
+            row.LooksLikeText = header.All(b => b is 9 or 10 or 13 or (>= 32 and <= 126)) ? true : null;
+        if(file.Length<64 || !header.AsSpan().StartsWith("MZ"u8))
+        {
+            row.IsPe=false;
+            return;
+        }
+        try
+        {
+            using var source=new FileStream(file.Path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite,bufferSize:1);
+            bool budgetExhausted=false;
+            var layout=PeImageLayout.Inspect(source,count=>
+            {
+                bool reserved=scan.ReserveHeaderProbe(count);
+                budgetExhausted|=!reserved;
+                return reserved;
+            });
+            if(!budgetExhausted)row.IsPe=layout.HasValidHeader;
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+        {
+            scan.Note("无法检查文件头："+file.Path);
         }
     }
 
@@ -174,7 +249,8 @@ internal static class IndependentResources
         catch(UnauthorizedAccessException){return false;}
     }
 
-    internal static IEnumerable<ResourceSlice> Read(GameCandidate game,CancellationToken token,Action<string,string,string> reject)
+    internal static IEnumerable<ResourceSlice> Read(GameCandidate game,CancellationToken token,Action<string,string,string> reject,
+        Action<string,string>? rejectArchive=null,Action<string,string,string>? rejectMissingMember=null)
     {
         foreach(var (path,format) in game.IndependentSources)
         {
@@ -185,7 +261,8 @@ internal static class IndependentResources
                 "散装媒体" => Media(path, token),
                 NativeLooseMedia => new[] { new ResourceSlice(path, Path.GetFileName(path), 0, new FileInfo(path).Length) },
                 DynamicPortraitModels.LooseSourceFormat => DynamicPortrait(path, game.Root),
-                _ => CatalogArchives.Handles(format) ? CatalogArchives.Read(path, format, token, reject, game.Root)
+                _ => CatalogArchives.Handles(format) ? CatalogArchives.Read(path, format, token, reject, game.Root,
+                    game.DiscCompanions.GetValueOrDefault(path),rejectMissingMember)
                     : IndexedAudioAndPack.Read(path, format != "PKD/AdvDX", token, reject, format)
             };
             using var it=entries.GetEnumerator();
@@ -193,7 +270,11 @@ internal static class IndependentResources
             {
                 try { if(!it.MoveNext())break; }
                 catch(Exception ex) when(ex is IOException or InvalidDataException or OverflowException or UnauthorizedAccessException)
-                { reject(path,Path.GetFileName(path),ex.Message);break; }
+                {
+                    if(rejectArchive!=null)rejectArchive(path,ex.Message);
+                    else reject(path,Path.GetFileName(path),ex.Message);
+                    break;
+                }
                 yield return it.Current;
             }
         }

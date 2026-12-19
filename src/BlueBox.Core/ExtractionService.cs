@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BlueBox.Core.Workflows;
 
 namespace BlueBox.Core;
 
@@ -17,10 +18,27 @@ public sealed class ExtractionService
         CancellationToken token = default, bool enableSemantic = true) =>
         Extract(game, outputRoot, progress, token, enableSemantic, null);
 
+    internal ProjectSession ExtractWorkflow(GameCandidate game, string outputRoot, IProgress<WorkProgress>? progress,
+        CancellationToken token, bool enableSemantic, WorkflowCheckpoint state) =>
+        Extract(game, outputRoot, progress, token, enableSemantic, null, workflow: state);
+
     private ProjectSession Extract(GameCandidate game, string outputRoot, IProgress<WorkProgress>? progress,
-        CancellationToken token, bool enableSemantic, ExtractionProgress? sharedProgress)
+        CancellationToken token, bool enableSemantic, ExtractionProgress? sharedProgress, MountedDiscInput? mount = null,
+        WorkflowCheckpoint? workflow = null)
     {
         if (!game.CanStart) throw new NotSupportedException("当前版本暂不支持提取该引擎，可打开已有导出结果。");
+        void Fingerprint(ProjectDocument project, string path, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (workflow?.VerifiedSources.Get(path) is not { } hash)
+            {
+                ExtractionService.Fingerprint(project, path, cancellation);
+                return;
+            }
+            if (project.SourceFingerprints.TryGetValue(path, out var old) && old != hash)
+                throw new IOException("输入文件已变化，不能继续旧项目：" + Path.GetFileName(path));
+            project.SourceFingerprints[path] = hash;
+        }
         string sourceRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(game.Root));
         outputRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputRoot));
         if (outputRoot.Equals(sourceRoot, StringComparison.OrdinalIgnoreCase) ||
@@ -36,15 +54,29 @@ public sealed class ExtractionService
         string diagnostics = SafeFiles.CheckWritePath(Path.Combine(outputRoot, "诊断"));
         SafeFiles.CheckWritePath(Path.Combine(textFolder, "台词与原语音.jsonl"));
         Directory.CreateDirectory(outputRoot);
-        var session = File.Exists(projectFile) ? ProjectRepository.Open(outputRoot, token) : new ProjectSession {
+        bool existingProject = File.Exists(projectFile);
+        var session = existingProject ? ProjectRepository.Open(outputRoot, token) : new ProjectSession {
             Root = outputRoot, Document = new() { Title = game.Title, Engine = game.Engine, SourceRoot = sourceRoot } };
         ProjectMutationGate.VerifyCurrent(session);
+        byte[] GuideBytes()
+        {
+            const string heading = "蓝匣项目输出\r\n打开“整理结果”可按用途直接浏览文件。也可在蓝匣资源库打开本项目，点击“打开分类文件夹”或“整理到分类文件夹”。\r\n资源：按来源保存的原文件或已还原媒体。\r\n文本：全部字符串、台词与原语音。\r\n诊断：未解析调用。\r\n\r\n";
+            string notes = string.Join("\r\n", (mount == null ? session.Document.Notes : session.Document.Notes.Select(mount.Clean)).Distinct());
+            return [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes(heading + notes)];
+        }
+        var originalGuide = existingProject ? GuideBytes() : null;
         if (session.Document.Imported) throw new IOException("导入结果为只读，请使用新目录进行原生提取。");
         if (CoExtractionProject.HasInstalledCoExtraction(session.Document))
             throw new IOException("项目含外部入库或补丁。可继续使用补全，或选择新目录进行原生提取。");
+        mount?.Bind(session.Document, sourceRoot, existingProject);
         if (!Path.IsPathFullyQualified(session.Document.SourceRoot) ||
             !Path.TrimEndingDirectorySeparator(Path.GetFullPath(session.Document.SourceRoot)).Equals(sourceRoot, StringComparison.OrdinalIgnoreCase))
             throw new IOException("此项目属于另一个输入目录，请新建项目。");
+        if (session.Document.SelectedDiscImage is { } previousImage && !ScanInventory.Same(previousImage, game.SelectedDiscImage ?? ""))
+            throw new IOException("此项目属于另一个光盘镜像，请新建项目。");
+        session.Document.SelectedDiscImage = game.SelectedDiscImage;
+        var opticalDiscs = game.OpticalDiscs.Concat(game.AdditionalEntrances.SelectMany(entry => entry.OpticalDiscs)).ToList();
+        session.Document.OpticalDiscs = opticalDiscs.Count > 0 ? opticalDiscs : null;
         if (game.EngineId == SiglusGame.Id && session.Document.Engine != SiglusGame.Engine)
             throw new IOException("已有工程记录了不同引擎的导出索引。请新建项目提取 Siglus 资源。");
         var fingerprints = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -92,6 +124,7 @@ public sealed class ExtractionService
         Directory.CreateDirectory(textFolder);
         Directory.CreateDirectory(diagnostics);
         DataJson.Save(Path.Combine(diagnostics,"读取器试读记录.json"),game.ReaderTrials);
+        var memberPaths = new ArchiveMemberPaths(session, existingProject);
         var indexed = session.Assets.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
         string stagedIndex=assetsFile+"."+Guid.NewGuid().ToString("N")+".part";
         try{
@@ -107,6 +140,8 @@ public sealed class ExtractionService
             File.Move(stagedIndex,assetsFile,true);
         }finally{if(File.Exists(stagedIndex))File.Delete(stagedIndex);}
         using var writer = new StreamWriter(assetsFile, true, new UTF8Encoding(false));
+        bool hadAssetsBeforeRun = session.Assets.Count > 0;
+        if (!hadAssetsBeforeRun) session.Document.ExtractionSource = ExtractionSource.DiagnosticAttempt();
         session.Document.AppVersion = new ProjectDocument().AppVersion;
         session.Document.DetachedVideoSignatures=game.DetachedVideoSignatures;
         if (game.EngineId == SiglusGame.Id)
@@ -114,13 +149,50 @@ public sealed class ExtractionService
         session.Document.Status = "处理中";
         if (game.CanExtract && (session.Document.Engine == "未知引擎" || game.EngineId=="kinetic" && session.Document.Engine.StartsWith("RealLive / NWK",StringComparison.Ordinal))) session.Document.Engine = game.Engine;
         DataJson.Save(projectFile, session.Document);
+        workflow?.Attach(session);
+        var coverageGame = game;
+        var selectedPackages = workflow?.SelectedPackages;
+        var previousCoverage = session.Document.PackageCoverage;
+        if (selectedPackages != null)
+        {
+            bool Selected(string path) => selectedPackages.Contains(Path.GetRelativePath(game.Root, path));
+            game = new GameCandidate
+            {
+                Root = game.Root, Engine = game.Engine, EngineId = game.EngineId, Title = game.Title,
+                CanExtract = game.CanExtract, EntryKind = game.EntryKind, PackageOrigins = game.PackageOrigins,
+                Packages = game.Packages.Where(Selected).ToList(), PackageReaders = game.PackageReaders,
+                IndependentSources = game.IndependentSources.Where(kv => Selected(kv.Key))
+                    .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase),
+                PackageCoverage = game.PackageCoverage.Where(row => selectedPackages.Contains(row.Source)).ToList(),
+                AuxiliarySources = game.AuxiliarySources, LocalEngineFallbackAllowed = false,
+                LocalEnginePortableRoot = game.LocalEnginePortableRoot
+            };
+        }
         var extractionProgress = sharedProgress ?? (progress == null ? null : new ExtractionProgress(game, progress));
+        using var expandedDisc = new DiscProjectExtraction();
         var verifiedThisRun=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var archiveRejections = game.EngineId is "avg32" or "catsystem2" or "nscripter" or SiglusGame.Id or UnityGame.Id
-            ? new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase) : null;
+        if (selectedPackages != null)
+            foreach (var asset in session.Assets)
+                if (!selectedPackages.Contains(asset.Package)) verifiedThisRun.Add(asset.Id);
+        var localExtractions = new List<LocalEngineFallback.Extraction>();
+        var archiveRejections = new Dictionary<string, List<PackageEntryRejection>>(StringComparer.OrdinalIgnoreCase);
+        var rejectionReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var archiveErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var mediaAudit = game.EngineId=="kirikiri" ? new Xp3Archive.MediaAudit() : null;
         var xp3Protection = game.EngineId=="kirikiri"
             ? new Dictionary<string,Xp3ProtectionCoverage>(StringComparer.OrdinalIgnoreCase) : null;
         bool assetIndexChanged = false;
+        bool revisedPayload = false;
+        bool contributionRecorded = false;
+        void RecordContribution()
+        {
+            if (contributionRecorded) return;
+            var previous = session.Document.ExtractionSource;
+            var source = ExtractionSource.Native(previous, hadAssetsBeforeRun);
+            session.Document.ExtractionSource = source;
+            if (!ReferenceEquals(previous, source)) DataJson.Save(projectFile, session.Document);
+            contributionRecorded = true;
+        }
         void Commit(AssetRecord asset,string? expectedReader=null,string? archiveReader=null)
         {
             string? expectedAudio=expectedReader!=null && GameAudioAssets.Owner(expectedReader)!=null?expectedReader:null;
@@ -149,7 +221,7 @@ public sealed class ExtractionService
                     if(webp)picture=WebpImages.Tag;
                     else if(probeOther){
                         picture=WrappedPictures.Candidate(prefix,ext,sourceStream.Length,archiveReader);
-                        script=ScriptPayloads.Candidate(prefix,asset.OriginalName??asset.Name);
+                        script=ScriptPayloads.Candidate(prefix,asset.OriginalName??asset.Name,sourceStream.Length);
                     }
                     if(script=="ISD" && picture=="IBM/ICE")
                     {
@@ -193,8 +265,20 @@ public sealed class ExtractionService
                 session.Document.Notes.Add(asset.Id+"："+pictureIssue);
             }
             if(!webp && Hg3Conversion.Matches(asset))Hg3Conversion.Convert(session,asset,token);
+            Append(asset);
+        }
+
+        void Append(AssetRecord asset)
+        {
+            if (mount != null)
+            {
+                asset.Error = mount.Clean(asset.Error);
+                asset.Dependency = mount.Clean(asset.Dependency);
+                asset.VideoIssue = mount.Clean(asset.VideoIssue);
+            }
             writer.WriteLine(JsonSerializer.Serialize(asset, DataJson.LineOptions)); writer.Flush();
             indexed.Add(asset.Id, asset); session.Assets.Add(asset);verifiedThisRun.Add(asset.Id);
+            RecordContribution();
         }
         void CheckExisting(AssetRecord a)
         {
@@ -206,6 +290,18 @@ public sealed class ExtractionService
         void Tick(string message) => extractionProgress?.Advance(message);
         try
         {
+            expandedDisc.Run(game, session, progress, token, enableSemantic, checkedSources,
+                (entry, folder, source) => Extract(entry, folder, progress, token, enableSemantic, extractionProgress, source),
+                asset =>
+                {
+                    if (indexed.TryGetValue(asset.Id, out var existing))
+                    {
+                        CheckExisting(existing);
+                        if (existing.Sha256 != asset.Sha256 || !ScanInventory.Same(existing.RawPath, asset.RawPath))
+                            throw new IOException("盘内资源与当前项目的已导出记录不符：" + asset.Name);
+                    }
+                    else Append(asset);
+                });
             bool specialEngine = game.Engine.StartsWith("Softpal", StringComparison.Ordinal) || game.Engine.StartsWith("Bruns", StringComparison.Ordinal);
             if (game.CanExtract && game.Engine.StartsWith("Softpal", StringComparison.Ordinal))
             {
@@ -220,13 +316,22 @@ public sealed class ExtractionService
                         session.Assets.Any(a=>a.Package.Equals(leaf,StringComparison.OrdinalIgnoreCase))) package=leaf;
                     extractionProgress?.CheckSource(package);
                     Fingerprint(session.Document, path, token);
-                    var archive = new SoftpalPac(path);
+                    SoftpalPac archive;
+                    try { archive = new SoftpalPac(path); }
+                    catch (Exception error) when (error is InvalidDataException or EndOfStreamException or OverflowException)
+                    {
+                        if (!LocalEngineFallback.CanRecover(game, path, token)) throw;
+                        session.Document.Notes.Add(package + "：官方读取失败，继续核对本机规则。" + error.Message);
+                        continue;
+                    }
                     if (archive.HasKnownFooter)
                     {
                         var valid = archive.VerifyChecksum(token);
                         session.Document.PackageChecksums[path] = valid;
                         if (!valid){
-                            if(game.IndependentSources.Count==0 && game.AdditionalEntrances.Count==0 && game.Packages.Count==1 && game.LooseVideos.Count==0)throw new InvalidDataException(package+" 尾部校验不符，提取已停止。");
+                            if(game.IndependentSources.Count==0 && game.AdditionalEntrances.Count==0 && game.Packages.Count==1 &&
+                               game.LooseVideos.Count==0 && !LocalEngineFallback.CanRecover(game, path, token))
+                                throw new InvalidDataException(package+" 尾部校验不符，提取已停止。");
                             session.Document.Notes.Add(package+" 尾部校验不符，继续处理其他来源。");continue;
                         }
                     }
@@ -312,8 +417,10 @@ public sealed class ExtractionService
                             source.ReadExactly(wrapped);
                             (byte[] Data, string Transform) decoded;
                             try { decoded = DecodeBruns(wrapped, token); }
-                            catch (InvalidDataException ex) when (game.IndependentSources.Count > 0 || game.AdditionalEntrances.Count > 0 || inputs.Count > 1)
+                            catch (InvalidDataException ex)
                             {
+                                if (game.IndependentSources.Count == 0 && game.AdditionalEntrances.Count == 0 && inputs.Count <= 1 &&
+                                    !LocalEngineFallback.CanRecover(game, path, token)) throw;
                                 session.Document.Notes.Add(relative + "：" + ex.Message);
                                 continue;
                             }
@@ -338,7 +445,9 @@ public sealed class ExtractionService
                 }
                 session.Document.Notes.Add("BSO 文件外层已还原；剧情语义与配音自动关联尚未实现。");
             }
-            if (game.IndependentSources.Count>0 || game.CanTrial || game.EngineId is "valkyria" or "catalog-archives" or "livemaker" or "fvp" or "kinetic" or "reallive" or "advdx" or "reallive-voice" or "bgi" or "systemnnn" or "catsystem2" or "avg32" or "kirikiri" or "yuris" or "renpy" or "nscripter" or "rgss" or SiglusGame.Id or UnityGame.Id)
+            if (game.IndependentSources.Count>0 || game.LocalArchiveSources.Count > 0 || game.CanTrial ||
+                specialEngine && game.LocalEngineFallbackAllowed ||
+                game.EngineId is "valkyria" or "catalog-archives" or "livemaker" or "fvp" or "kinetic" or "reallive" or "advdx" or "reallive-voice" or "bgi" or "systemnnn" or "catsystem2" or "avg32" or "kirikiri" or "yuris" or "renpy" or "nscripter" or "rgss" or SiglusGame.Id or UnityGame.Id or LocalEngineFallback.EngineId)
             {
                 var notes = new List<string>();
                 notes.AddRange(game.Warnings);
@@ -396,21 +505,36 @@ public sealed class ExtractionService
                 }
                 var rejectedEntries = new List<object>();
                 var decoders = new Dictionary<string,int>();
-                void RecordRejection(string path,string name,string reason)
+                void RecordFailure(string path,string name,string reason,bool archiveError=false,bool missingMember=false,
+                    string? parent=null,string stage="entry-payload")
                 {
+                    if (missingMember) stage = "directory-member";
+                    if (archiveError) stage = "archive-read";
+                    string code = ArchiveDiagnostic.Classify(stage, reason);
+                    if (mount != null) reason = mount.Clean(reason);
                     string package = Path.GetRelativePath(game.Root, path);
-                    if (archiveRejections != null)
+                    string summary = reason.Length > 300 ? reason[..300] + "…" : reason;
+                    if (archiveError) archiveErrors.TryAdd(package,summary);
+                    else
                     {
-                        if (!archiveRejections.TryGetValue(package, out var names))
-                            archiveRejections[package] = names = new(StringComparer.OrdinalIgnoreCase);
-                        names.Add(name);
+                        if (!archiveRejections.TryGetValue(package, out var members))
+                        {
+                            archiveRejections[package] = members = [];
+                            rejectionReasons[package] = summary;
+                        }
+                        members.Add(new(name.Replace('\\','/'),missingMember,stage,code,parent?.Replace('\\','/')));
                     }
                     rejectedEntries.Add(new {
-                        package,name,reason,stage="payload",
+                        package,name,reason,stage=stage=="entry-payload" ? "payload" : stage,reasonCode=code,
                         nextCheck=Path.GetExtension(path).Equals(".nwk",StringComparison.OrdinalIgnoreCase)?"复核 NWK 槽号、来源范围及 NWA 分块":game.EngineId=="reallive-voice"?"复核轨道长度、Vorbis 页序及 CRC":
                             game.EngineId=="kirikiri"?"复核条目分段、变体参数及完整性校验":"核对该条目的边界、内部标识与实际解码结果"
                     });
                 }
+                void RecordRejection(string path,string name,string reason) => RecordFailure(path,name,reason);
+                void RecordNested(string path,string name,string reason,string parent,string stage) =>
+                    RecordFailure(path,name,reason,parent:parent,stage:stage);
+                void RecordMissingMember(string path,string name,string reason) => RecordFailure(path,name,reason,missingMember:true);
+                void RecordArchiveError(string path,string reason) => RecordFailure(path,Path.GetFileName(path),reason,archiveError:true);
                 void RecordRetainedIssue(ResourceSlice slice, AssetRecord asset)
                 {
                     string name = slice.OriginalName ?? slice.Name;
@@ -420,19 +544,31 @@ public sealed class ExtractionService
                     asset.Category = "待解码资源";
                     asset.State = slice.Issue;
                 }
-                IEnumerable<ResourceSlice> primary = game.CanTrial ? TrialExtractor.Read(game,notes,token) :
-                    !specialEngine && (game.CanExtract || game.EngineId=="kirikiri")
+                IEnumerable<ResourceSlice> primary = !game.CanTrial && !specialEngine &&
+                    game.EngineId != LocalEngineFallback.EngineId && (game.CanExtract || game.EngineId=="kirikiri")
                         ? NativeArchives.Read(game,notes,token,RecordRejection,(path,report)=>
                         {
                             if(xp3Protection!=null)xp3Protection[Path.GetRelativePath(game.Root,path)]=report;
-                        }) : [];
-                var slices = PsbResources.Expand(IndependentResources.Read(game,token,RecordRejection).Concat(primary),token,RecordRejection);
+                        },RecordArchiveError,RecordMissingMember,mediaAudit) : [];
+                var fallback = LocalEngineFallback.Extract(game,
+                    session.Assets.Where(asset => verifiedThisRun.Contains(asset.Id)), localExtractions, notes, token);
+                var slices = PsbResources.Expand(IndependentResources.Read(game,token,RecordRejection,RecordArchiveError,RecordMissingMember).Concat(primary)
+                    .Concat(fallback).Concat(TrialAfterFallback()),token,RecordRejection,RecordNested);
+                IEnumerable<ResourceSlice> TrialAfterFallback()
+                {
+                    if ((game.CanTrial || game.EngineId == LocalEngineFallback.EngineId) && !localExtractions.Any(result => result.Count > 0))
+                        foreach (var row in TrialExtractor.Read(game, notes, token)) yield return row;
+                }
                 foreach(var slice in slices){
                     token.ThrowIfCancellationRequested();
                     if(!SafeFiles.Within(slice.Source,game.Root))throw new InvalidDataException("资源路径越出所选游戏目录。");
+                    string source=Path.GetRelativePath(game.Root,slice.Source);
+                    var local = localExtractions.FirstOrDefault(result => string.Equals(result.Path, slice.Source, StringComparison.OrdinalIgnoreCase));
                     if(checkedSources.Add(slice.Source))
                     {
+                        extractionProgress?.CheckSource(source);
                         Fingerprint(session.Document,slice.Source,token);
+                        if (local != null) DataJson.Save(projectFile, session.Document);
                         if(CompanionArchives.Owner(slice.Decoder)!=null)
                         {
                             string indexFile=CompanionArchives.IndexName(slice.Source,slice.Decoder);
@@ -471,6 +607,7 @@ public sealed class ExtractionService
                             }
                         }
                     }
+                    if (expandedDisc.SkipDirectExport(slice)) { extractionProgress?.Advance(source + " · " + slice.Name); continue; }
                     if(slice.Regions!=null)
                     {
                         foreach(var part in slice.Regions)
@@ -479,10 +616,15 @@ public sealed class ExtractionService
                             if(checkedSources.Add(part.Path))Fingerprint(session.Document,part.Path,token);
                         }
                     }
-                    string source=Path.GetRelativePath(game.Root,slice.Source);
                     string storedId=source.Replace('\\','/')+"/"+(slice.ArchiveIndex is int number ? $"{number:D6}-" : "")+slice.Name;
                     bool generatedModelPreview=slice.Decoder==PsbResources.PreviewImageTag;
                     string id=generatedModelPreview ? "psb-preview|"+storedId : storedId;
+                    if (local != null && verifiedThisRun.Contains(id))
+                    {
+                        if (PackageCoverage.IsBootstrap(slice.Name)) continue;
+                        storedId = ".bluebox-local-recovery/" + storedId;
+                        id = generatedModelPreview ? "psb-preview|" + storedId : storedId;
+                    }
                     bool sidecar=game.IndependentSources.ContainsKey(slice.Source);
                     if(slice.Decoder.Length>0)decoders[slice.Decoder]=decoders.GetValueOrDefault(slice.Decoder)+1;
                     if(indexed.TryGetValue(id,out var old)){
@@ -501,6 +643,7 @@ public sealed class ExtractionService
                                 : SafeFiles.Child(Path.Combine(outputRoot,"资源","模型元数据索引"),id+"/"+nextHash+".json");
                             ProjectOrganizer.CheckPath(outputRoot,versioned);
                             old.Sha256=SafeFiles.WriteNew(versioned,decoded);
+                            revisedPayload = true;
                             old.RawPath=versioned;
                             old.DecodedSize=old.StoredSize=decoded.Length;
                             if(versionedPreview)
@@ -520,6 +663,11 @@ public sealed class ExtractionService
                                 notes.Add(old.Id + "：旧 PACK 导出范围与当前已确认的边界不同。保留旧文件及索引，未计入本次导出。");
                             }
                         }
+                        if (!sidecar && slice.Decoder is "SWF" or "MSU" && slice.Issue.Length > 0)
+                        {
+                            assetIndexChanged |= old.State != slice.Issue;
+                            RecordRetainedIssue(slice, old);
+                        }
                         if (slice.ArchiveLayout == AvgPack.UncompressedPaclLayout && old.ArchiveLayout != slice.ArchiveLayout)
                         {
                             old.ArchiveLayout = slice.ArchiveLayout;
@@ -538,18 +686,35 @@ public sealed class ExtractionService
                             old.OriginalName = slice.OriginalName ?? old.OriginalName;
                             assetIndexChanged = true;
                         }
-                        Tick(slice.Name);
+                        if (local != null && old.ParentResource == null) local.ExportedIds.Add(old.Id);
+                        extractionProgress?.Advance(source + " · " + slice.Name);
                         continue;
                     }
                     bool loose=!sidecar && (game.EngineId is "avg32" or "catsystem2") && !game.Packages.Contains(slice.Source);
                     string target=generatedModelPreview
                         ? SafeFiles.Child(Path.Combine(outputRoot,".bluebox-model-previews"),storedId)
-                        : SafeFiles.Child(Path.Combine(outputRoot,"资源"),loose?source:id);
+                        : loose ? SafeFiles.Child(Path.Combine(outputRoot, "资源"), source)
+                        : memberPaths.Allocate(source, slice, id);
                     if(generatedModelPreview)ProjectOrganizer.CheckPath(outputRoot,target);
                     string sha=slice.Decoded!=null?SafeFiles.WriteNew(target,slice.Decoded):
+                        slice.OpenPayload is { } open?SafeFiles.CopyPayload(open,slice.Length,target,token):
                         slice.Regions!=null?SafeFiles.CopyRanges(slice.Regions,target,token,slice.XorKey):
                         SafeFiles.CopyRange(slice.Source,slice.Offset,slice.Length,target,token,slice.XorKey);
                     var kind=!sidecar && game.EngineId=="fvp"?FvpArchive.Classify(slice):AssetKinds.Classify(slice.Name,source);
+                    if (slice.Role == "script" && slice.Decoder is "DTS/SRPG" or "PGMM/PROJECT" or "GC/JSON")
+                        kind = ("script", "脚本与配置");
+                    if (slice.Role == "music" && MusicSequenceFormats.Handles(slice.Decoder))
+                        kind = ("audio", "音乐");
+                    if (slice.Role == "music-metadata" && MusicSequenceFormats.Handles(slice.Decoder))
+                        kind = ("metadata", "索引与元数据");
+                    if (slice.Role == "image" && slice.Decoder is "ICNS" or "JP2" or "J2K")
+                        kind = ("image", "其他图像");
+                    if (slice.Decoder == DiscImages.ReaderKey && slice.ArchiveLayout == DiscImages.AudioLayout)
+                    {
+                        using var wave = File.OpenRead(target);
+                        if (!AudioProof.CompletePcm(wave, token)) throw new InvalidDataException("导出的 CD-DA 音轨未通过 PCM 验真。");
+                        kind = ("audio", "音乐");
+                    }
                     if (!sidecar && staticProfile != null && StaticScenarioFiles.Member(slice.Name) is { } member &&
                         StaticScenarioFiles.IsScript(staticProfile, member) &&
                         (!StaticScenarioFiles.IsCatalogProfile(staticProfile) ||
@@ -567,6 +732,7 @@ public sealed class ExtractionService
                     if(slice.Decoder is "SERAPH/VOICE" or "CMB/VOICE" || slice.Decoder=="DAT/PAPRIKA" && Path.GetExtension(slice.Name)==".WAV")
                         kind=("audio","语音");
                     var entryExtension=Path.GetExtension(slice.Name).ToLowerInvariant();
+                    if(slice.Decoder=="PAZ" && entryExtension==".sc")kind=("script","脚本与配置");
                     if(slice.Decoder is "DAT/ACTGS" or "CG/ACTGS" or "CG/ACTGS/2" && entryExtension==".scr")kind=("script","脚本与配置");
                     if(slice.Decoder=="PBZ" && entryExtension==".scr")kind=("script","脚本与配置");
                     if(slice.Decoder=="TCD" && entryExtension is ".tct" or ".tsf")kind=("script","脚本与配置");
@@ -644,7 +810,7 @@ public sealed class ExtractionService
                             case "DSC": asset.State="DSC 已展开"; break;
                         }
                     }
-                    if (!sidecar && (game.EngineId is "bgi" or "avg32") && slice.Issue.Length>0)
+                    if (!sidecar && (game.EngineId is "bgi" or "avg32" || slice.Decoder is "SWF" or "MSU") && slice.Issue.Length>0)
                         RecordRetainedIssue(slice, asset);
                     if(slice.Decoder is "AOS" or "AOSv2" or "FGA" && Path.GetExtension(slice.Name).Equals(".scr",StringComparison.OrdinalIgnoreCase)){
                         asset.Kind="script";asset.Category="脚本与配置";
@@ -765,7 +931,9 @@ public sealed class ExtractionService
                             RecordRejection(slice.Source,slice.OriginalName??slice.Name,ex.Message);
                         }
                     }
-                    Commit(asset,ScriptPayloads.Owner(slice.Decoder)!=null || GameAudioAssets.Owner(slice.Decoder)!=null || WrappedPictures.Owner(slice.Decoder)!=null?slice.Decoder:null,slice.Decoder);Tick(slice.Name);
+                    Commit(asset,ScriptPayloads.Owner(slice.Decoder)!=null || GameAudioAssets.Owner(slice.Decoder)!=null || WrappedPictures.Owner(slice.Decoder)!=null?slice.Decoder:null,slice.Decoder);
+                    if (local != null && asset.ParentResource == null) local.ExportedIds.Add(asset.Id);
+                    extractionProgress?.Advance(source + " · " + slice.Name);
                 }
                 if(game.EngineId=="kirikiri"){
                     // The current UI and readme should describe this run. Preserve earlier archive
@@ -780,6 +948,7 @@ public sealed class ExtractionService
                     }
                     session.Document.Notes.RemoveAll(IsArchiveNote);
                 }
+                if (mount != null) notes = notes.Select(mount.Clean).ToList();
                 session.Document.Notes.AddRange(notes.Take(12));
                 DataJson.Save(Path.Combine(outputRoot,"诊断","提取模块报告.json"),new {game.EngineId,assets=session.Assets.Count,decoders,notes,rejectedEntries});
             }
@@ -799,25 +968,40 @@ public sealed class ExtractionService
                     StoredSize=size,DecodedSize=size,RawPath=target,Sha256=sha});
                 Tick(relative);
             }
+            var supplementaryMatches = new List<LocalEngineMatch>();
             var supplementary=GameEntrances.ExtractAdditional(game,session,progress,token,enableSemantic,
-                (entry, folder) => Extract(entry, folder, progress, token, enableSemantic, extractionProgress), asset=>{
+                (entry, folder) => Extract(entry, folder, progress, token, enableSemantic, extractionProgress, mount), asset=>{
                 if(indexed.TryGetValue(asset.Id,out var existing)){
                     CheckExisting(existing);
                     if(existing.Sha256!=asset.Sha256)throw new InvalidDataException("两个入口返回了不同内容："+asset.Id);
                 }else Commit(asset);
-            });
+            }, supplementaryMatches);
             session.Document.Status = session.Assets.Count==0 ? "探测结束，未提取到资源" : "提取完成，部分能力待支持";
             if(game.CanTrial && verifiedThisRun.Count>0 && session.Assets.Where(a=>verifiedThisRun.Contains(a.Id)).All(a=>Path.GetExtension(a.Package).Equals(".exe",StringComparison.OrdinalIgnoreCase)))
                 session.Document.Status="仅找到程序内嵌资源，游戏主体待验证";
             writer.Dispose();
             if(game.EngineId=="systemnnn")NnnScenario.ExportGlyphMap(session,token);
-            PackageCoverage.Complete(game,session,verifiedThisRun,supplementary,archiveRejections,xp3Protection);
+            assetIndexChanged |= LocalEngineFallback.Complete(game, session, verifiedThisRun, localExtractions, supplementaryMatches, supplementary, token);
+            supplementary.AddRange(expandedDisc.Coverage);
+            if (selectedPackages != null)
+                supplementary.AddRange(previousCoverage.Where(p => !selectedPackages.Contains(p.Source)));
+            PackageCoverage.Complete(coverageGame,session,verifiedThisRun,supplementary,source=>archiveRejections.GetValueOrDefault(source),xp3Protection,
+                expandedDisc.ExpandedMembers, expandedDisc.OmittedMembers,rejectionReasons,archiveErrors,mediaAudit);
+            session.Document.HasVerifiedOutput = session.Assets.Any(a => verifiedThisRun.Contains(a.Id) &&
+                !(game.EngineId == "kirikiri" && PackageCoverage.IsBootstrap(a.Name)) &&
+                !a.State.StartsWith(AvgPack.RetainedPackState, StringComparison.Ordinal) &&
+                a.ArchiveLayout != SiglusGame.Retained);
             if(staticProfile==StaticScenarioFiles.Artemis && ArtemisScenarioPictures.Restore(session,token)) assetIndexChanged = true;
+            int indexedBeforeDiscovery = session.Assets.Count;
             assetIndexChanged |= MetaAssets.Discover(session, game.MetaLooseSources, token);
             assetIndexChanged |= DynamicPortraitModels.Discover(session, token);
-            if(assetIndexChanged) ProjectRepository.WriteAssetIndex(session);
+            if (assetIndexChanged)
+            {
+                ProjectRepository.WriteAssetIndex(session);
+                if (revisedPayload || session.Assets.Count > indexedBeforeDiscovery) RecordContribution();
+            }
             DataJson.Save(Path.Combine(outputRoot,"诊断","提取入口.json"),new {
-                game.Root,mainEngine=game.Engine,entries=new[]{game}.Concat(game.AdditionalEntrances).Select(g=>new{
+                session.Document.ExtractionSource, root=session.Document.DiscSource?.Image??game.Root,mainEngine=game.Engine,entries=new[]{coverageGame}.Concat(coverageGame.AdditionalEntrances).Select(g=>new{
                     engine=g.Engine,packages=g.Packages.Select(path=>new{source=Path.GetRelativePath(game.Root,path),origin=g.PackageOrigins.GetValueOrDefault(path)}),
                     independent=g.IndependentSources.Select(kv=>new{source=Path.GetRelativePath(game.Root,kv.Key),format=kv.Value}),
                     videos=g.LooseVideos.Select(p=>Path.GetRelativePath(game.Root,p)),scenarios=g.LooseScenarios.Select(p=>Path.GetRelativePath(game.Root,p))})
@@ -825,18 +1009,26 @@ public sealed class ExtractionService
             ResourceGroups.Apply(session,token);
             SafeFiles.CheckWritePath(Path.Combine(outputRoot, "分类索引.json"));
             if(!ResourceGroups.WriteIndex(session))session.Document.Notes.Add("分类索引.json 已有编辑，保留原文件。");
-            SafeFiles.WriteReplacement(Path.Combine(outputRoot, "开始这里.txt"), stream =>
+            var guidePath = SafeFiles.CheckWritePath(Path.Combine(outputRoot, "开始这里.txt"));
+            bool publish = !File.Exists(guidePath);
+            if (!publish)
             {
-                using var guide = new StreamWriter(stream, new UTF8Encoding(true), leaveOpen: true);
-                guide.Write("蓝匣项目输出\r\n打开“整理结果”可按用途直接浏览文件。也可在蓝匣资源库打开本项目，点击“打开分类文件夹”或“整理到分类文件夹”。\r\n资源：按来源保存的原文件或已还原媒体。\r\n文本：全部字符串、台词与原语音。\r\n诊断：未解析调用。\r\n\r\n");
-                guide.Write(string.Join("\r\n", session.Document.Notes.Distinct()));
-            });
+                using var original = File.OpenRead(guidePath);
+                // Detach a hard link atomically. Ordinary user notes stay at their
+                // existing path unless they still equal our prior generated bytes.
+                publish = ProbeSource.HasMultipleLinks(original) || originalGuide != null &&
+                    original.Length == originalGuide.Length &&
+                    SafeFiles.HashStream(original, token) == Convert.ToHexString(SHA256.HashData(originalGuide));
+            }
+            if (publish) SafeFiles.WriteReplacement(guidePath, stream => stream.Write(GuideBytes()));
+            else session.Document.Notes.Add("开始这里.txt 已有修改，已保留原说明。");
             if (sharedProgress == null) extractionProgress?.Complete(session.Assets.Count);
         }
         catch (OperationCanceledException) { session.Document.Status = "已暂停，可继续"; throw; }
         catch { session.Document.Status = "遇到问题，可查看已导出的部分"; throw; }
         finally
         {
+            memberPaths.Save(session);
             session.Document.AssetCount = session.Assets.Count;
             session.Document.Notes = session.Document.Notes.Distinct().ToList();
             DataJson.Save(projectFile, session.Document);

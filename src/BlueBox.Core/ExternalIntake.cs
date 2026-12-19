@@ -4,51 +4,99 @@ internal static class ExternalIntake
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private const string DefaultPackage = "外部共解";
+    private const string UnverifiedFormat = "unverified";
+    private const string RetainedState = "外部原件已保留，未通过核验";
+    private const string RetainedCategory = "待解码资源";
+    private const string PatchFolder = "ai_patch/";
     private sealed record Admitted(ExternalAssetInput Hint, string Relative, AssetRecord Asset);
 
+    // Host virtual names have no directory entry in the private manifest tree.
+    // Resolve checks the actual source and its ancestors before each read.
+    internal static string LogicalInput(string root, string name) =>
+        CoCommitIo.Current?.TryGet(root, name, out _) == true
+            ? SafeFiles.Child(root, name) : AgentPaths.SourceMember(root, name, allowAbsolute: false);
+
     internal static IReadOnlyList<AssetRecord> AddAssets(ProjectSession project, string sourceRoot,
-        IReadOnlyList<ExternalAssetInput> files, string? patchId, bool decode, List<string> warnings, CancellationToken token)
+        IReadOnlyList<ExternalAssetInput> files, string? patchId, bool decode, List<string> warnings, CancellationToken token,
+        string? bindingRoot = null, string? tool = null, IReadOnlySet<string>? rejectedAudio = null,
+        ProjectAssetAliases? aliases = null)
     {
-        string prefix = patchId == null ? "" : "ai_patch/" + patchId + "/";
+        var packageHashes = new Dictionary<string, (string Hash, long Length)>(Names);
+        var io = CoCommitIo.Current;
+        string prefix = patchId == null ? "" : PatchFolder + patchId + "/";
         var inputs = new HashSet<string>(Names);
         var plans = files.Select(hint =>
         {
-            string path = AgentPaths.SourceMember(sourceRoot, hint.Path, allowAbsolute: false);
+            string path = LogicalInput(sourceRoot, hint.Path);
             string relative = Relative(sourceRoot, path);
             if (!inputs.Add(relative)) throw new ArgumentException("外部资产路径重复：" + hint.Path);
-            return (Hint: hint, Path: path, Relative: relative);
+            ExternalAssetEvidence.Validate(sourceRoot, relative, hint.ByteExact, hint.SourceOffset, hint.SourceLength,
+                hint.ImageEvidence, hint.TextRole);
+            ExternalPackageBinding? binding = null;
+            if (hint.SourcePackage != null || hint.SourceKind != null || hint.SourceOffset != null || hint.SourceLength != null)
+            {
+                if (string.IsNullOrWhiteSpace(bindingRoot) || string.IsNullOrWhiteSpace(hint.SourcePackage) || hint.SourceKind is not ("member" or "derived"))
+                    throw new InvalidDataException(hint.Path + "：sourcePackage 和 sourceKind（member / derived）必须成对提供，并绑定原始游戏目录。");
+                string packagePath = AgentPaths.SourceMember(bindingRoot, hint.SourcePackage, allowAbsolute: false);
+                if (!packageHashes.TryGetValue(packagePath, out var package))
+                {
+                    token.ThrowIfCancellationRequested();
+                    using var packageFile = File.OpenRead(AgentPaths.Input(packagePath, directory: false));
+                    package = (SafeFiles.HashStream(packageFile, token), packageFile.Length);
+                    packageHashes.Add(packagePath, package);
+                }
+                if (hint.SourceOffset != null || hint.SourceLength != null)
+                {
+                    if (hint.SourceOffset is not long offset || hint.SourceLength is not long length ||
+                        offset < 0 || length <= 0 || offset > package.Length - length)
+                        throw new InvalidDataException(hint.Path + "：来源区段超出原始文件。");
+                }
+                binding = new(Relative(bindingRoot, packagePath), package.Hash, hint.SourceKind, tool)
+                    { SourceOffset = hint.SourceOffset, SourceLength = hint.SourceLength };
+            }
+            return (Hint: hint, Path: path, Relative: relative, Binding: binding);
         }).ToArray();
         var admitted = new List<Admitted>();
+        var previews = new List<AssetRecord>();
         foreach (var plan in plans)
         {
             token.ThrowIfCancellationRequested();
             try
             {
-                ProjectOrganizer.CheckPath(sourceRoot, plan.Path);
-                using var source = new FileStream(plan.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                (long Bytes, string Sha256) proof = default;
+                bool mapped = io != null && io.TryGet(sourceRoot, plan.Relative, out proof);
+                if (!mapped) ProjectOrganizer.CheckPath(sourceRoot, plan.Path);
+                string input = mapped ? io!.Resolve(sourceRoot, plan.Relative) : plan.Path;
+                using var source = new FileStream(input, FileMode.Open, FileAccess.Read, FileShare.Read);
                 if (ExternalMediaProbe.IsExecutable(source, plan.Relative))
                 {
-                    warnings.Add(plan.Relative + "：跳过可执行文件、运行库或系统快捷方式。");
+                    if (io != null) throw new InvalidDataException("预检后资产变为可执行文件。");
+                    warnings.Add(plan.Relative + ExternalMediaProbe.ExecutableWarning);
                     continue;
                 }
                 string rawPath = SafeFiles.Child(project.Root, "资源/" + prefix + plan.Relative);
                 ProjectOrganizer.CheckPath(project.Root, rawPath);
-                string digest = SafeFiles.CopyRange(plan.Path, 0, source.Length, rawPath, token);
+                if (mapped && source.Length != proof.Bytes) throw new InvalidDataException("暂存资产长度发生变化。");
+                string digest = io == null ? SafeFiles.CopyRange(plan.Path, 0, source.Length, rawPath, token)
+                    : SafeFiles.CopyNewIntakeFile(source, rawPath, io, aliases, token);
+                if (mapped && !Names.Equals(digest, proof.Sha256)) throw new InvalidDataException("暂存资产 SHA-256 不符。");
                 var record = new AssetRecord
                 {
                     Id = prefix + plan.Relative, Name = plan.Relative, OriginalName = plan.Relative, RawPath = rawPath,
                     StoredSize = source.Length, DecodedSize = source.Length, Sha256 = digest,
-                    Package = DefaultPackage, ExternalMediaFormat = "unverified", MediaInspected = true
+                    Package = DefaultPackage, ExternalMediaFormat = UnverifiedFormat, MediaInspected = true, SourceBinding = plan.Binding
                 };
                 project.Assets.Add(record);
                 admitted.Add(new(plan.Hint, plan.Relative, record));
+                io?.Accepted();
             }
-            catch (Exception error) when (IsInputFailure(error))
+            catch (Exception error) when (io == null && IsInputWarning(error))
             {
                 warnings.Add(plan.Relative + "：" + error.Message);
             }
         }
 
+        io?.Phase("media-probe", admitted.Count);
         foreach (var entry in admitted)
         {
             token.ThrowIfCancellationRequested();
@@ -61,13 +109,36 @@ internal static class ExternalIntake
             }
             try
             {
+                // A successful header probe cannot override a failed full decode of these exact bytes.
+                if (rejectedAudio?.Contains(asset.Sha256) == true)
+                {
+                    asset.Package = package;
+                    asset.Kind = "audio";
+                    asset.Category = RetainedCategory;
+                    asset.State = RetainedState;
+                    asset.Error = "audio-decode-failed：严格音频解码失败，仅保留原件。";
+                    warnings.Add(entry.Relative + "：" + asset.Error);
+                    continue;
+                }
                 ExternalMediaProbe.Media media;
                 using (var stream = File.OpenRead(asset.RawPath))
                     media = ExternalMediaProbe.Inspect(stream, entry.Relative, asset.Sha256, token);
                 (asset.ExternalMediaFormat, asset.Kind, asset.Category, asset.Width, asset.Height) =
                     (media.Format, media.Kind, media.Category, media.Width, media.Height);
-                asset.State = "外部资源已核验";
+                asset.State = media.Format switch
+                {
+                    "wmv" or "asf" => "ASF/WMV 视频流结构已核验，原件已保留，尚未转码为 MP4",
+                    "pbd" when media.Category == "PBD 立绘表" => "PBD 立绘表已核验，按表名与图层 ID 匹配，未唯一命中项待核",
+                    _ => "外部资源已核验"
+                };
                 asset.MediaExtension = media.Extension ?? "";
+                if (asset.ContentVerified == false)
+                {
+                    asset.Package = asset.SourceBinding?.Source ?? package;
+                    asset.State = asset.Category + "已识别结构，内容未核验。原件已保留。";
+                    continue;
+                }
+                if (IntakeFormatSummary.IsOriginalVideo(asset)) package = asset.SourceBinding?.Source ?? package;
                 if (media.Playable)
                 {
                     var selected = asset.RawPath;
@@ -76,7 +147,8 @@ internal static class ExternalIntake
                         string area = asset.Kind == "image" ? "PNG/" : "资源/";
                         selected = SafeFiles.Child(project.Root, area + prefix + "已核验媒体/" + entry.Relative + media.Extension);
                         ProjectOrganizer.CheckPath(project.Root, selected);
-                        if (!Names.Equals(SafeFiles.CopyRange(asset.RawPath, 0, asset.DecodedSize, selected, token), asset.Sha256))
+                        if (aliases?.TryCreate(project.Root, asset.RawPath, selected, asset.Sha256, token) != true
+                            && !Names.Equals(SafeFiles.CopyRange(asset.RawPath, 0, asset.DecodedSize, selected, token), asset.Sha256))
                             throw new InvalidDataException("媒体复制后的 SHA-256 不符。");
                     }
                     SetPreview(asset, selected, asset.Sha256, asset.DecodedSize, media.Extension!);
@@ -86,6 +158,9 @@ internal static class ExternalIntake
                         asset.VideoSha256 = asset.Sha256;
                     }
                 }
+                else if (media.Format == "tlg" && io?.HostPreviews == true &&
+                    asset.SourceBinding?.Kind == "member" && io.TryGet(sourceRoot, entry.Relative, out _))
+                    previews.Add(asset);
                 else if (media.RequiresDecode && decode)
                 {
                     asset.Package = package;
@@ -93,27 +168,65 @@ internal static class ExternalIntake
                 }
                 else if (media.RequiresDecode)
                 {
-                    asset.State = "原件已保留，跳过转换";
-                    warnings.Add(entry.Relative + "：已按 --no-decode 跳过专用格式验证与转换。");
+                    asset.Package = package;
+                    asset.State = IntakeFormatSummary.Deferred;
                     continue;
                 }
                 asset.Package = package;
                 ApplyHint(entry, warnings);
             }
-            catch (Exception error) when (IsInputFailure(error))
+            catch (Exception error) when (IsInputWarning(error))
             {
-                asset.ExternalMediaFormat = "unverified";
+                if (io?.HostPreviews == true && asset.SourceBinding?.Kind == "member" &&
+                    entry.Relative.EndsWith(".tlg", StringComparison.OrdinalIgnoreCase) &&
+                    io.TryGet(sourceRoot, entry.Relative, out _))
+                {
+                    asset.ExternalMediaFormat = "tlg";
+                    asset.Package = package;
+                    asset.Kind = "image";
+                    previews.Add(asset);
+                    continue;
+                }
+                asset.ExternalMediaFormat = UnverifiedFormat;
                 asset.Package = DefaultPackage;
                 asset.Kind = "other";
-                asset.Category = "待解码资源";
-                asset.State = "外部原件已保留，未通过核验";
+                asset.Category = RetainedCategory;
+                asset.State = RetainedState;
                 asset.Error = error.Message;
                 asset.PreviewPath = "";
                 asset.VideoMp4 = "";
                 warnings.Add(entry.Relative + "：" + error.Message);
             }
+            finally { if (!token.IsCancellationRequested) io?.Advance(); }
         }
-        return admitted.Select(row => row.Asset).ToArray();
+        if (previews.Count > 0)
+        {
+            io!.Phase("tlg-preview", previews.Count);
+            foreach (var a in previews)
+            {
+                HostTlgPreviews.Write(project, a, io, aliases, token);
+                io.Advance();
+            }
+            foreach (var group in previews.Where(a => a.Error.Length != 0).GroupBy(a => (a.Package, a.Error)))
+                warnings.Add($"{group.Key.Package} · TLG 仅保留原件 {group.Count()} 张 · {group.Key.Error}");
+        }
+        // A failed content comparison does not invalidate a readable file or discard partial work.
+        foreach (var entry in admitted)
+        {
+            var asset = entry.Asset;
+            if (asset.Error.Length > 0) continue;
+            var hint = entry.Hint;
+            if (hint.ImageEvidence?.ReferencePath != null && bindingRoot != null)
+                AgentPaths.KeepDisjoint(sourceRoot, bindingRoot);
+            asset.ExternalReview = ExternalAssetEvidence.Measure(asset, bindingRoot, hint.ByteExact,
+                hint.ImageEvidence, hint.TextRole, token);
+            if (asset.ExternalReview?.HasConflict == true)
+                warnings.Add(entry.Relative + " 的来源区段、图像布局或像素证据存在冲突，需修订或缩小提案范围。");
+        }
+        var assets = admitted.Select(row => row.Asset).ToArray();
+        foreach (var group in IntakeFormatSummary.Group(assets, deferred: true))
+            warnings.Add($"{group.Package} · {group.Format} · {group.Count:N0} 项 · {group.Description}");
+        return assets;
     }
 
     private static void ApplyHint(Admitted entry, List<string> warnings)
@@ -178,7 +291,7 @@ internal static class ExternalIntake
         {
             Id = "derived|" + asset.Id + "|" + output.RelativePath, Name = name, RawPath = raw, Package = asset.Package,
             Kind = kind, Category = category, ParentResource = asset.Name, State = tag, ExternalMediaFormat = output.Format,
-            ExternalParentAssetId = asset.Id,
+            ExternalParentAssetId = asset.Id, SourceBinding = asset.SourceBinding is {} source ? source with { Kind = "derived" } : null,
             Width = output.Width ?? 0, Height = output.Height ?? 0, Sha256 = output.Sha256,
             DecodedSize = output.Bytes, StoredSize = output.Bytes, MediaInspected = true
         };
@@ -201,25 +314,43 @@ internal static class ExternalIntake
         string Under(string path) => SafeFiles.Child(to, Relative(from, path));
     }
 
-    internal static string? AudioFor(ProjectSession project, AssetRecord asset, CancellationToken token)
+    internal static string? AudioFor(ProjectSession project, AssetRecord asset, CancellationToken token,
+        DiagnosticTimings? metrics = null, bool diagnosis = false)
     {
         if (asset.Kind != "audio" || asset.Sha256.Length != 64 || asset.Error.Length != 0) return null;
         string path = BrowseProjectIndex.HasConversion(asset) ? asset.PreviewPath : asset.RawPath;
         try
         {
-            using var opened = new ScriptAudioProof(project.Root, token).OpenVerifiedPreview(path, asset,
-                native: false, requireHash: true, new ScriptAudioProof.PreviewCache(project));
+            using var opened = new ScriptAudioProof(project.Root, token, metrics).OpenVerifiedPreview(path, asset,
+                native: false, requireHash: true, new ScriptAudioProof.PreviewCache(project), combineAudioHash: diagnosis);
             if (KirikiriMedia.Identify(opened, requireAudioPayload: true) == ".m4a" &&
                 !ExternalIsoMedia.Verify(opened, audioOnly: true, token))
                 return null;
             return opened.Name;
         }
-        catch (Exception error) when (IsInputFailure(error)) { return null; }
+        catch (Exception error) when (IsInputWarning(error)) { return null; }
     }
+
+    internal static bool IsInputWarning(Exception error) => IsInputFailure(error) && !SafeFiles.FatalIntakeIo(error);
 
     internal static bool IsInputFailure(Exception error) =>
         error is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException or
             FormatException or NotSupportedException or OverflowException or IndexOutOfRangeException;
+
+    internal static bool IsRetainedOriginal(AssetRecord asset) =>
+        asset is { ExternalMediaFormat: UnverifiedFormat, State: RetainedState, Category: RetainedCategory, Package: DefaultPackage,
+            Kind: "other", Error: ExternalMediaProbe.UnsupportedFormat, MediaInspected: true, ExternalParentAssetId: null,
+            ArchiveMember: null, PreviewPath: "", PreviewSha256: "", PreviewByteLength: 0, VideoMp4: "", VideoSha256: "",
+            Width: 0, Height: 0, DecodedSize: > 0 } && asset.StoredSize == asset.DecodedSize && asset.OriginalName == asset.Name &&
+        (asset.Id == asset.Name || PatchIdOf(asset.Id) is { } patchId && asset.Id == PatchFolder + patchId + "/" + asset.Name);
+
+    internal static string? PatchIdOf(string id)
+    {
+        const int IdLength = 32;
+        int end = PatchFolder.Length + IdLength;
+        return id.Length > end && id[end] == '/' && id.StartsWith(PatchFolder, StringComparison.OrdinalIgnoreCase)
+            ? id[PatchFolder.Length..end] : null;
+    }
 
     internal static string Relative(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 }

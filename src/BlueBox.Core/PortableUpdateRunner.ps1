@@ -25,9 +25,10 @@ $script:MaximumDeletions = 4096
 $script:MaximumBytes = 8L * 1024 * 1024 * 1024
 $script:NextIntentId = 0
 $script:AllowedToolUpdates = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-$script:ManagedFolders = @('引擎库', 'skill', 'licenses')
+$script:ManagedFolders = @('引擎库', '工具库', 'skill', 'licenses')
 $script:RequiredFiles = @('BlueBox.exe', 'BlueBox.dll', 'BlueBox.Core.dll')
 $script:ProtectedProgramFiles = $script:RequiredFiles + @('bluebox-cli.exe', 'bluebox-cli.dll', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll')
+$script:WorkerFiles = @('tools/co-worker/BlueBox.CoWorker.x86.exe', 'tools/co-worker/source.json')
 
 function Get-PlainKind([string] $Path) {
     if ($Path.StartsWith('\\?\') -or $Path.StartsWith('\\.\')) {
@@ -87,6 +88,12 @@ function Assert-InstallRelative([string] $Relative, [bool] $IsDirectory = $false
         }
     }
     if (Test-PathScope $Relative 'Data') { throw "更新不能覆盖受保护的本地数据：$Relative" }
+    if (Test-PathScope $Relative 'tools/co-worker') {
+        if (($IsDirectory -and $Relative -cne 'tools/co-worker') -or
+            (-not $IsDirectory -and $Relative -cnotin $script:WorkerFiles)) {
+            throw "共解辅助程序目录包含未知文件或路径：$Relative"
+        }
+    }
     if (Test-PathScope $Relative 'models') {
         if (-not $script:AllowedToolUpdates.Contains('e5') -or
             (-not $IsDirectory -and $parts.Length -lt 3) -or
@@ -210,11 +217,17 @@ function Wait-ForApplication([int] $ProcessId, [long] $StartTicks) {
             catch [InvalidOperationException] { }
             finally { if ($null -ne $parentProcess) { $parentProcess.Dispose() } }
         }
-        foreach ($processName in @('BlueBox', 'bluebox-cli', 'llama-server')) {
+        foreach ($processName in @('BlueBox', 'bluebox-cli', 'llama-server', 'BlueBox.CoWorker.x86')) {
             foreach ($process in [Diagnostics.Process]::GetProcessesByName($processName)) {
                 try {
-                    $programPath = $process.MainModule.FileName
-                    if ($programPath.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) { $active = $true }
+                    # A short-lived CLI may exit between enumeration and opening its main module.
+                    $module = $process.MainModule
+                    if ($null -eq $module) {
+                        if (-not $process.HasExited) { $active = $true }
+                        continue
+                    }
+                    $programPath = $module.FileName
+                    if ($programPath -and $programPath.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) { $active = $true }
                 }
                 catch [ComponentModel.Win32Exception] { }
                 catch [InvalidOperationException] { }
@@ -224,7 +237,7 @@ function Wait-ForApplication([int] $ProcessId, [long] $StartTicks) {
         if (-not $active) { return }
         Start-Sleep -Milliseconds 150
     } while ($watch.Elapsed.TotalSeconds -lt 30)
-    throw '等待当前安装目录中的蓝匣、bluebox-cli（CLI/MCP）或本地翻译引擎（llama-server）退出超时。'
+    throw '等待当前安装目录中的蓝匣、bluebox-cli（CLI/MCP）、共解辅助程序或本地翻译引擎（llama-server）退出超时。'
 }
 
 function Assert-State($State) {
@@ -314,6 +327,12 @@ function Read-Plan {
         if ($relative -isnot [string]) { throw '更新计划含有无效的删除路径。' }
         Assert-InstallRemoval $relative
         Add-PlanPath $names $relative $true
+    }
+    if (($plan.files.path -contains $script:WorkerFiles[0]) -xor ($plan.files.path -contains $script:WorkerFiles[1])) {
+        throw '共解辅助程序与来源清单必须成对更新。'
+    }
+    if (($deletions -contains $script:WorkerFiles[0]) -xor ($deletions -contains $script:WorkerFiles[1])) {
+        throw '共解辅助程序与来源清单必须成对删除。'
     }
     return $plan
 }

@@ -5,8 +5,8 @@ namespace BlueBox.Core;
 
 internal static partial class LegacyPictures
 {
-    private const int MaxBytes = 64 * 1024 * 1024;
-    private const int MaxPixels = 16 * 1024 * 1024;
+    internal const int MaxBytes = 64 * 1024 * 1024;
+    internal const int MaxPixels = 16 * 1024 * 1024;
     private static readonly Dictionary<string, string> Owners = new()
     {
         ["PIZ"] = "ArcFormats|GameRes.Formats.AdvRun.PizFormat",
@@ -116,6 +116,10 @@ internal static partial class LegacyPictures
         ["RBP"] = "ArcLegacy|GameRes.Formats.Dice.RbpFormat",
         ["PNG/RC4"] = "ArcFormats|GameRes.Formats.Dogenzaka.Rc4PngFormat",
         ["HIP"] = "ArcFormats|GameRes.Formats.Elf.HipFormat",
+        ["GPX"] = "ArcFormats|GameRes.Formats.Elf.GpxFormat",
+        ["EPEG"] = "ArcFormats|GameRes.Formats.Softpal.EpegFormat",
+        ["SGF/SOLFA"] = "ArcFormats|GameRes.Formats.Solfa.SgfImageFormat",
+        ["PAC/PLANTECH/IMAGE"] = "ArcLegacy|GameRes.Formats.PlanTech.PacFormat",
         ["HIZ"] = "ArcFormats|GameRes.Formats.Elf.HizFormat",
         ["FG/FWGI"] = "ArcFormats|GameRes.Formats.FrontWing.FwgiFormat",
         ["GsPIC"] = "ArcFormats|GameRes.Formats.Gs.PicFormat",
@@ -431,6 +435,13 @@ internal static partial class LegacyPictures
 
     internal static string? Candidate(ReadOnlySpan<byte> b, string ext, long size)
     {
+        if (size<=MaxBytes)
+        {
+            if (IsGpx(b,ext,size)) return "GPX";
+            if (IsEpegImage(b,size)) return "EPEG";
+            if (ext==".sgf" && SolfaSgfHeader(b,size)) return "SGF/SOLFA";
+            if (ext==".pac" && PlanTechPacHeader(b,size)) return "PAC/PLANTECH/IMAGE";
+        }
         if (b.Length>=10 && size<=MaxBytes && ReaderForStudioRaster(b,ext,size) is {} studio)return studio;
         if (size<=MaxBytes && RawWrapperCandidate(b,ext,size) is {} rawWrapper)return rawWrapper;
         if (ext==".piz" && b.Length>=6 && b[4]==0x78 && ((b[4]*256+b[5])%31)==0)return "PIZ";
@@ -587,6 +598,10 @@ internal static partial class LegacyPictures
     {
         switch (tag)
         {
+            case "GPX": return ReadGpx(b, token);
+            case "EPEG": return ReadEpegImage(b, token);
+            case "SGF/SOLFA": return ReadSolfaSgf(b, token);
+            case "PAC/PLANTECH/IMAGE": return ReadPlanTechPac(b, token);
             case "PIZ": return ReadPiz(b, token);
             case "RIP": return ReadRugpRip(b, token, out _, out _);
             case "BMP/FD": return ReadMinkFd(b, token);

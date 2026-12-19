@@ -1,0 +1,97 @@
+<UserControl x:Class="BlueBox.Desktop.IssueProposalPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <DataTemplate x:Key="IssueEvidenceCard">
+            <StackPanel>
+                <TextBlock Text="{Binding Proposal.Draft.Title}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding Identity}" Style="{StaticResource MutedText}" Margin="0,3,0,0"/>
+                <TextBlock Text="{Binding StatusLine}" Foreground="{StaticResource Accent}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                <TextBlock Text="{Binding Proposal.Draft.Actual}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                <TextBlock Text="{Binding Proposal.Draft.Expected, StringFormat=预期 · {0}}" Style="{StaticResource MutedText}" Margin="0,3,0,0"/>
+                <TextBlock Text="{Binding DeliveryMessage}" Visibility="{Binding DeliveryVisibility}" Style="{StaticResource MutedText}" Margin="0,4,0,0"/>
+                <Expander Header="复现步骤、验收条件与证据" Margin="0,6,0,0" IsExpanded="{Binding Expanded}">
+                    <TextBox Text="{Binding Details, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="210"
+                             VerticalScrollBarVisibility="Auto" AutomationProperties.Name="问题反馈详情与证据"/>
+                </Expander>
+            </StackPanel>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,10">
+            <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Top" Margin="14,0,0,0">
+                <Button Content="从报告起草" Click="FromReport" Margin="0,0,8,0"/>
+                <Button Content="导入草稿" Click="FromDraft" Margin="0,0,8,0"/>
+                <Button Content="刷新" Click="RefreshClicked" AutomationProperties.Name="刷新问题反馈"/>
+            </WrapPanel>
+            <StackPanel>
+                <TextBlock x:Name="IssueFeedbackHeading" Text="问题反馈" FontSize="21" FontWeight="SemiBold"/>
+                <TextBlock Text="官方识别器已命中，但读取、校验或导出异常？请在这里反馈。软件功能故障也可提交。" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,3,0,3"/>
+                <TextBlock Text="官方库未命中的陌生引擎，请到「本机引擎」查看或提交读取方案。确认后，反馈进入发件箱。点击手动发送并确认后才会联网。" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+            </StackPanel>
+        </DockPanel>
+        <TextBlock x:Name="Notice" Grid.Row="1" Style="{StaticResource MutedText}" Margin="0,0,0,10"
+                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+        <Grid x:Name="IssueLists" Grid.Row="2">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Card}" Padding="14">
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <TextBlock Text="待确认反馈" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                    <ListBox x:Name="PendingIssueList" Grid.Row="1" VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="待确认问题反馈">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource IssueEvidenceCard}"/>
+                                    <WrapPanel Margin="0,8,0,0">
+                                        <Button x:Name="ConfirmIssueButton" Content="确认并加入发件箱" Style="{StaticResource Primary}" Click="ApproveClicked"
+                                                Padding="10,6" Margin="0,0,8,4" AutomationProperties.Name="{Binding Proposal.Draft.Title, StringFormat=确认并加入发件箱 · {0}}"/>
+                                        <Button Content="离线导出" Click="ExportClicked" Visibility="{Binding ExportVisibility}" Padding="10,6" Margin="0,0,8,4"/>
+                                        <Button Content="编辑" Click="EditClicked" Padding="10,6" Margin="0,0,8,4"/>
+                                        <Button x:Name="DeferIssueButton" Content="延期" Visibility="{Binding PendingActions}" Tag="deferred" Click="ReviewClicked" Padding="10,6" Margin="0,0,8,4"/>
+                                        <Button Content="忽略" Visibility="{Binding PendingActions}" Tag="rejected" Click="ReviewClicked" Padding="10,6" Margin="0,0,8,4"/>
+                                        <Button Content="撤回" Visibility="{Binding PendingActions}" Tag="withdrawn" Click="ReviewClicked" Padding="10,6" Margin="0,0,0,4"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock x:Name="PendingEmpty" Grid.Row="1" Text="暂无待确认反馈" Style="{StaticResource MutedText}" VerticalAlignment="Top" Margin="0,4,0,0"/>
+                </Grid>
+            </Border>
+            <Border Grid.Column="2" Style="{StaticResource Card}" Padding="14">
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="问题反馈发件箱" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <TextBlock x:Name="SearchLabel" Text="搜索标题、分类、状态或收件编号" Style="{StaticResource MutedText}"/>
+                        <TextBox x:Name="Search" TextChanged="SearchChanged" MaxLength="256" Margin="0,3,0,8" AutomationProperties.LabeledBy="{Binding ElementName=SearchLabel}"/>
+                    </StackPanel>
+                    <ListBox x:Name="IssueOutboxList" Grid.Row="1" VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="问题反馈发件箱与处理记录">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <ContentControl Content="{Binding}" ContentTemplate="{StaticResource IssueEvidenceCard}"/>
+                                    <WrapPanel Margin="0,8,0,0">
+                                        <Button x:Name="SendIssueButton" Content="核对并发送" Style="{StaticResource Primary}" Click="SendClicked" Visibility="{Binding SendVisibility}"
+                                                Padding="10,6" Margin="0,0,8,4" AutomationProperties.Name="{Binding Proposal.Draft.Title, StringFormat=发送此反馈 · {0}}"/>
+                                        <Button x:Name="RecallIssueButton" Content="撤回待发" Click="RecallClicked" Visibility="{Binding RecallVisibility}" Padding="10,6" Margin="0,0,8,4"/>
+                                        <Button x:Name="ReopenIssueButton" Content="重新审核" Tag="pending-review" Click="ReviewClicked" Visibility="{Binding ReopenVisibility}" Padding="10,6" Margin="0,0,8,4"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                            <Button x:Name="ExportIssueButton" Content="离线导出" Click="ExportClicked" Visibility="{Binding ExportVisibility}" Padding="10,6" Margin="0,0,8,0"/>
+                                            <Button x:Name="DeleteIssueButton" Content="删除记录" Click="DeleteClicked" Padding="10,6"
+                                                    IsEnabled="{Binding CanDelete}" Foreground="#A23438" ToolTip="仅删除这条本机记录，不撤销线上收件"
+                                                    AutomationProperties.Name="{Binding Proposal.Draft.Title, StringFormat=删除记录 · {0}}"/>
+                                        </StackPanel>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock x:Name="OutboxEmpty" Grid.Row="1" Text="暂无待发反馈或处理记录" Style="{StaticResource MutedText}" VerticalAlignment="Top" Margin="0,4,0,0"/>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

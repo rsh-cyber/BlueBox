@@ -21,8 +21,12 @@ public static class DataJson
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         Japanese = Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
     }
-    public static void Save<T>(string path, T value) =>
-        SafeFiles.WriteReplacement(path, stream => JsonSerializer.Serialize(stream, value, Options));
+    public static void Save<T>(string path, T value) => SafeFiles.WriteReplacement(path, stream =>
+    {
+        if (value is ProjectDocument { MountedDisc: { } disc } document)
+            JsonSerializer.Serialize(stream, disc.PersistedDocument(document), Options);
+        else JsonSerializer.Serialize(stream, value, Options);
+    });
     public static T Load<T>(string path) => JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options)
         ?? throw new InvalidDataException("项目文件为空。");
     public static IEnumerable<T> ReadLines<T>(string path)
@@ -43,6 +47,13 @@ public sealed class GameCandidate
     public string EngineId { get; set; } = "";
     public string Confidence { get; set; } = "unknown";
     public string EntryKind { get; set; } = "resources";
+    public string ResolutionTier { get; set; } = LocalEngineResolution.Official;
+    public string? LocalEngineId { get; set; }
+    public string? LocalEngineName { get; set; }
+    public List<LocalEngineMatch> LocalEngineMatches { get; set; } = [];
+    [JsonIgnore] internal string LocalEnginePortableRoot { get; set; } = BlindRoundPaths.DefaultState;
+    [JsonIgnore] internal bool LocalEngineFallbackAllowed { get; set; } = true;
+    [JsonIgnore] internal List<string> LocalArchiveSources { get; } = [];
     public int TotalFiles { get; set; }
     public int LooseMediaFiles { get; set; }
     public List<GameCandidate> AdditionalEntrances { get; set; } = [];
@@ -56,11 +67,15 @@ public sealed class GameCandidate
     public string RecommendedExe { get; set; } = "";
     public List<string> OtherExecutables { get; set; } = [];
     public Dictionary<string,string> PackageReaders { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    internal Dictionary<string, string[]> DiscCompanions { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal string? SelectedDiscImage { get; set; }
+    public List<DiscScanSummary> OpticalDiscs { get; init; } = [];
     public Dictionary<string,string> IndependentSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> Packages { get; set; } = [];
     public Dictionary<string,long> PackageOrigins { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> LooseScenarios { get; set; } = [];
     public List<PackageCoverage> PackageCoverage { get; set; } = [];
+    public Dictionary<string,string> AuxiliarySources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> DetachedVideoSignatures { get; set; } = [];
     public List<string> LooseVideos { get; set; } = [];
     public List<string> ProtectedFiles { get; set; } = [];
@@ -70,17 +85,31 @@ public sealed class GameCandidate
     public bool CanTrial => EngineId == "unknown";
     public bool CanStart => IndependentSources.Count>0 || CanExtract || CanTrial || LooseVideos.Count>0 || LooseScenarios.Count>0 || PackageCoverage.Any(p=>!p.Temporary && p.DirectoryEntries>0);
     public string Capability { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? DuplicateOf { get; set; }
     public int Score { get; set; }
     [JsonIgnore] public string Detail => Engine + " · " + (CanExtract
         ? EstimatedEntries.ToString("N0") + " 个已识别条目"
         : EngineId == "unknown" ? TotalFiles.ToString("N0") + " 个文件，保留疑似入口"
-        : Packages.Count.ToString("N0") + " 个资源文件（候选识别）");
+        : Packages.Count.ToString("N0") + " 个资源文件（候选识别）") + OpticalDescription +
+        (DuplicateOf is int index ? $" · 与第 {index + 1} 个入口来源和读取计划相同" : "");
+    [JsonIgnore] private string OpticalDescription
+    {
+        get
+        {
+            var discs = OpticalDiscs.Concat(AdditionalEntrances.SelectMany(entry => entry.OpticalDiscs)).ToArray();
+            return discs.Length == 0 ? "" : "\n" + string.Join("\n", discs.Select(disc => disc.Description));
+        }
+    }
 }
 
 public sealed class ScanResult
 {
+    internal const int TelemetryFileLimit = 4096;
     public string SelectedFolder { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SelectedDiscImage { get; set; }
     public List<GameCandidate> Candidates { get; set; } = [];
+    public string ResolutionTier { get; set; } = LocalEngineResolution.Independent;
+    public List<LocalEngineMatch> LocalEngineMatches { get; set; } = [];
     public List<ReaderTrial> ReaderTrials { get; set; } = [];
     public List<string> Notes { get; set; } = [];
     public int FilesVisited { get; set; }
@@ -88,6 +117,7 @@ public sealed class ScanResult
     public int HeadersChecked { get; set; }
     public long HeaderBytesRead { get; set; }
     public int SkippedDirectories { get; set; }
+    public int AccessFailures { get; set; }
     public bool DepthLimited { get; set; }
     public bool ProbeLimited { get; set; }
     public Dictionary<string,int> ExtensionCounts { get; set; } = [];
@@ -95,11 +125,26 @@ public sealed class ScanResult
     public string Guidance { get; set; } = "";
     public string SuggestedFolder { get; set; } = "";
     public bool Truncated { get; set; }
+    [JsonIgnore] internal IReadOnlyList<string>? TelemetryScannedFiles { get; set; }
+    [JsonIgnore] internal IReadOnlyList<string> TelemetryArchiveEvidence { get; set; } = [];
+    [JsonIgnore] internal bool HasUnexplainedLargeArchives { get; set; }
+    [JsonIgnore] public bool CanReportUnknownEngine => SelectedDiscImage == null && FilesVisited > 0 && FolderKind != "installer" &&
+        (HasUnexplainedLargeArchives || !Candidates.Any(candidate => !candidate.CanTrial && candidate.CanStart &&
+            candidate.ResolutionTier != LocalEngineResolution.Mechanical && candidate.EngineId != LocalEngineFallback.EngineId));
 }
 
 public sealed class AssetRecord
 {
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal ProjectCgImageProof? CgImageProof { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DiscEntrance { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public ExternalPackageBinding? SourceBinding { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public ExternalAssetReview? ExternalReview { get; set; }
+    internal AssetRecord Copy() => (AssetRecord)MemberwiseClone();
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? ExternalMediaFormat { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ContentVerified => ExternalMediaFormat is "tjs2" or "kirikiri-text-0" or "kirikiri-text-1" or "kirikiri-text-2"
+        ? false : null;
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? ExternalParentAssetId { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public ExternalAssetClassification? ExternalClassification { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? EntranceEngine { get; set; }
@@ -111,6 +156,8 @@ public sealed class AssetRecord
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? ArchiveLayout { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? ArchiveMember { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? OriginalName { get; set; }
+    // Host-only logical member name. Empty means anonymous, null is a legacy or ordinary project.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? KirikiriStandMemberName { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? UnityVirtualPath { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? UnityPathSource { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public int? UnityClassId { get; set; }
@@ -200,6 +247,8 @@ public sealed record DisplayMacroSource(string Name,string Script,int StartLine,
 public sealed record ScriptDisplayPage(string FirstId,int Part,int Parts,DisplayMacroSource[] Macros);
 public sealed record ScriptCallEdge(string Storage,string Label,int Line,string? Target=null,int? TargetLine=null);
 
+public sealed record ExternalVoiceTrack(string AssetId, string Sha256);
+
 public sealed class DialogueLine : INotifyPropertyChanged
 {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public ExternalDialogueSource? ExternalSource { get; set; }
@@ -207,6 +256,8 @@ public sealed class DialogueLine : INotifyPropertyChanged
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? ExternalEditEvidence { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? ExternalVoiceAssetId { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? ExternalVoiceSha256 { get; set; }
+    // The first claim keeps its original wire format. Extra claims follow script order, including repeats.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public List<ExternalVoiceTrack>? AdditionalVoiceTracks { get; set; }
     private bool? previewVoiceVerified;
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -250,6 +301,8 @@ public sealed class DialogueLine : INotifyPropertyChanged
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public List<PatchReading>? PatchReadings { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public PatchOriginalCandidate? PatchSuggestion { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public bool PatchOnly { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? SourceLayer { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public string? StorySourceArchive { get; set; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public PsbTextReference? PsbReference { get; set; }
     [JsonIgnore] public bool HasPatchText => PatchReadings is {Count:>0} || PsbReference!=null;
     [JsonIgnore] public string PatchExcerpt => PatchReadings is {Count:>0}?PatchReadings[0].Text.Replace("\r","").Replace("\n"," "):PsbReference!=null?Excerpt:"";
@@ -271,6 +324,8 @@ public sealed class DialogueLine : INotifyPropertyChanged
         "system-text"=>"界面文案","test-text"=>"测试文案","credits-text"=>"制作名单","technical-text"=>"脚本资料",_=>"文案"
     };
     [JsonIgnore] public bool IsStoryText => TextFolder=="文案";
+    [JsonIgnore] public bool IsSeparateStoryLayer => IsStoryText && SourceLayer is "external" or "patch";
+    [JsonIgnore] public bool IsMainStoryText => IsStoryText && !PatchOnly && !IsSeparateStoryLayer;
     [JsonIgnore] public string DisplaySpeaker => Kind switch {
         _ when !IsStoryText=>TextFolder, _ when DefaultSpeaker.Length>0=>DefaultSpeaker,
         _ when SpeakerBindingStatus=="narrator"=>"旁白",
@@ -291,7 +346,7 @@ public sealed class DialogueLine : INotifyPropertyChanged
             if (VoicePaths.Count > 0)
             {
                 string label = VoiceStatus == "history-reference" ? "回看配音" : DisplayPage != null ? "整页共用配音" : "有语音";
-                if (previewVoiceVerified == true) return label + " · 已核验";
+                if (previewVoiceVerified == true) return label + (VoicePaths.Count > 1 ? " · 所选音轨已核验" : " · 已核验");
                 return VoiceProofPending ? label + " · 待核验" : label;
             }
             if (VoiceCandidatePath.Length > 0) return "候选配音";
@@ -342,6 +397,8 @@ public sealed class ProjectDocument
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public List<PatchDistributionProof>? PatchDistributions { get; set; }
     public Dictionary<string,string> AvgNameDefaults { get; set; } = new();
     public List<PackageCoverage> PackageCoverage {get;set;} = [];
+    public Dictionary<string,string> AuxiliarySources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool? HasVerifiedOutput { get; set; }
     public Dictionary<string,string> ScenarioRoutes {get;set;} = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> ScenarioCatalogIds {get;set;} = [];
     public List<string> IndexedVoiceNames {get;set;} = [];
@@ -364,6 +421,17 @@ public sealed class ProjectDocument
     public string Title { get; set; } = "";
     public string Engine { get; set; } = "";
     public string SourceRoot { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SelectedDiscImage { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<DiscScanSummary>? OpticalDiscs { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DiscProjectSource? DiscSource { get; set; }
+    internal MountedDiscInput? MountedDisc { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExtractionSource? ExtractionSource { get; set; }
+    internal ProjectDocument Copy() => (ProjectDocument)MemberwiseClone();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ResolutionTier { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<LocalEngineMatch>? LocalEngineMatches { get; set; }
     public string Status { get; set; } = "未开始";
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
     public int AssetCount { get; set; }
@@ -384,6 +452,7 @@ public sealed class ProjectDocument
 
 public sealed class ProjectSession
 {
+    internal string? BrowseIndexRoot { get; set; }
     public string Root { get; set; } = "";
     public ProjectDocument Document { get; set; } = new();
     public List<AssetRecord> Assets { get; set; } = [];
@@ -406,6 +475,9 @@ public sealed class WorkProgress
 
 public static class AssetKinds
 {
+    internal static bool IsAudioExtension(string extension) => extension.ToLowerInvariant() is
+        ".ogg" or ".wav" or ".aiff" or ".aif" or ".mp3" or ".wma" or ".flac" or ".um3" or ".opus" or ".m4a";
+
     public static bool IsVideo(string file) => Path.GetExtension(file).ToLowerInvariant() is
         ".mpg" or ".mpeg" or ".mpe" or ".m1v" or ".m2v" or ".avi" or ".wmv" or ".asf" or ".mp4" or ".m4v" or ".mov" or ".ogv" or ".webm" or ".mkv" or ".flv" or ".m2ts" or ".mts" or ".vob";
     public static (string Kind, string Category) Classify(string name, string package = "")
@@ -428,7 +500,7 @@ public static class AssetKinds
             }
             return ("image", category);
         }
-        if (new[] { ".ogg", ".wav", ".aiff", ".aif", ".mp3", ".wma", ".flac", ".um3", ".opus", ".m4a" }.Contains(ext))
+        if (IsAudioExtension(ext))
         {
             var u = name.ToUpperInvariant();
             return ("audio", p == "voice" || u.StartsWith("VO") ? "语音" :

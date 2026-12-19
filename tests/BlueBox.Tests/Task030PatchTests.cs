@@ -16,6 +16,106 @@ internal static class Task030PatchTests
     {
         string work = Path.Combine(root, "task030-patch", Guid.NewGuid().ToString("N"));
 
+        test("TASK-088 pure asset patch and rollback preserve exact compact dialogue bytes and timestamp", () =>
+        {
+            string area = Path.Combine(work, "reuse");
+            var project = Native(Path.Combine(area, "project"));
+            string path = Path.Combine(project.Root, Dialogue);
+            // Compact legacy spelling would change even if a full round trip preserved all values.
+            File.WriteAllText(path, """{"id":"line-1","original":"元の台詞","speaker":"甲","translation":"译文"}""" + "\n");
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-2));
+            var stamp = File.GetLastWriteTimeUtc(path);
+            var hash = project.Document.DialogueHash = SafeFiles.HashFile(path);
+            DataJson.Save(project.ProjectFile, project.Document);
+            string patch = SimplePatch(Path.Combine(area, "patch"), "extra.png");
+            var index = ProjectRepository.OpenPatchAssets(project.Root, default);
+            Require(index.Lines.Count == 0 && index.Document.DialogueCount == 1 && index.Assets.Count == 3,
+                "Asset preview materialized dialogue rows.");
+            Require(PatchPreflight.Inspect(project.Root, patch) is { CanProceed: true, AddedAssets: 1 }, "Preview failed.");
+            var result = CoExtractionPatchService.Patch(project.Root, patch, area);
+            CheckUnchanged();
+            CoExtractionPatchService.Rollback(project.Root, result.SnapshotId, area);
+            CheckUnchanged();
+
+            void CheckUnchanged()
+            {
+                var reopened = ProjectRepository.Open(project.Root);
+                Require(File.GetLastWriteTimeUtc(path) == stamp && SafeFiles.HashFile(path) == hash &&
+                    reopened.Document.DialogueHash == hash && reopened.Document.DialogueCount == 1 &&
+                    reopened.Document.VoiceLinks == 0 && reopened.Lines.Single() is { Speaker: "甲", Translation: "译文" },
+                    "Changed canonical dialogue during asset-only publication or restore.");
+            }
+        });
+
+        test("TASK-088 asset preview keeps malformed-index failures and patches still rewrite actual edits", () =>
+        {
+            string area = Path.Combine(work, "changed-index");
+            var project = Native(Path.Combine(area, "project"));
+            string path = Path.Combine(project.Root, Dialogue);
+            string patch = SimplePatch(Path.Combine(area, "patch"), "extra.png");
+            byte[] bytes = File.ReadAllBytes(path);
+            var hash = project.Document.DialogueHash = SafeFiles.HashFile(path);
+            DataJson.Save(project.ProjectFile, project.Document);
+            File.WriteAllText(path, "{bad");
+            try
+            {
+                _ = PatchPreflight.Inspect(project.Root, patch);
+                throw new InvalidOperationException("Accepted a corrupt index.");
+            }
+            catch (JsonException) { }
+            File.WriteAllBytes(path, bytes);
+            SavePatch(patch, new { schemaVersion = 1, dialoguePatches = new[] { new { id = "line-1", translation = "重校" } } });
+            Require(PatchPreflight.Inspect(project.Root, patch) is { CanProceed: true, UpdatedDialogue: 1 }, "Missing preview.");
+            var changed = CoExtractionPatchService.Patch(project.Root, patch, area);
+            var reopened = ProjectRepository.Open(project.Root);
+            Require(changed.UpdatedDialogue == 1 && reopened.Lines.Single().Translation == "重校" &&
+                reopened.Document.DialogueHash != hash && SafeFiles.HashFile(path) == reopened.Document.DialogueHash,
+                "Dialogue edit was not persisted.");
+            CoExtractionPatchService.Rollback(project.Root, changed.SnapshotId, area);
+            Require(SafeFiles.HashFile(path) == hash, "Original dialogue not restored.");
+        });
+
+        test("TASK-088 preview rejects typed corruption despite a matching digest and reads dependent metadata", () =>
+        {
+            string area = Path.Combine(work, "typed-index");
+            var project = Native(Path.Combine(area, "project"));
+            string path = Path.Combine(project.Root, Dialogue);
+            string patch = SimplePatch(Path.Combine(area, "patch"), "extra.png");
+            File.WriteAllText(path, """{"id":"line-1","voicePaths":42}""");
+            RejectBadInput();
+            File.WriteAllText(path, """{"id":"line-1","voicePaths":[]}""");
+            Write(Path.Combine(project.Root, "诊断", BrunsVoiceCandidates.ReportName), "{"u8.ToArray());
+            RejectBadInput();
+
+            void RejectBadInput()
+            {
+                project.Document.DialogueHash = SafeFiles.HashFile(path);
+                DataJson.Save(project.ProjectFile, project.Document);
+                try { _ = PatchPreflight.Inspect(project.Root, patch); }
+                catch (JsonException) { return; }
+                throw new InvalidOperationException("Preview silently accepted a corrupt project.");
+            }
+        });
+
+        test("TASK-088 asset patch persists voice removals from output revalidation", () =>
+        {
+            string area = Path.Combine(work, "stale-audio");
+            var project = Native(Path.Combine(area, "project"));
+            string path = Path.Combine(project.Root, Dialogue);
+            project.Lines[0].VoicePaths.Add(Path.Combine(project.Root, "gone.wav"));
+            project.Document.VoiceLinks = 1;
+            CoExtractionProject.Save(project, default);
+            var oldHash = SafeFiles.HashFile(path);
+            string patch = SimplePatch(Path.Combine(area, "patch"), "extra.png");
+            var applied = CoExtractionPatchService.Patch(project.Root, patch, area);
+            var stored = DataJson.ReadLines<DialogueLine>(path).Single();
+            Require(stored.VoicePaths.Count == 0 && applied.Project.Document.VoiceLinks == 0 &&
+                SafeFiles.HashFile(path) != oldHash && applied.Project.Document.DialogueHash == SafeFiles.HashFile(path),
+                "Stale voice path survived an output correction.");
+            CoExtractionPatchService.Rollback(project.Root, applied.SnapshotId, area);
+            Require(SafeFiles.HashFile(path) == oldHash, "Restore changed the original snapshot.");
+        });
+
         test("TASK-030 patch refreshes native browse and voice, then restores all five files byte for byte", () =>
         {
             var project = Native(Path.Combine(work, "roundtrip", "project"));
@@ -399,7 +499,7 @@ internal static class Task030PatchTests
         }
     }
 
-    private static byte[] Wave()
+    internal static byte[] Wave()
     {
         const int samples = 800;
         using var memory = new MemoryStream();

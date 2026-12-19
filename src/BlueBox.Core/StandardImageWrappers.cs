@@ -17,10 +17,8 @@ internal static partial class LegacyPictures
             case "PNG/RC4": return (PngRc4(data,token),".png");
             case "GAX": return (GaxPng(data,token),".png");
             case "TIFF":
-                var (w,h)=TiffSize(data);
-                PixelCount(w,h);
-                token.ThrowIfCancellationRequested();
-                return Encode(w,h,HgJpeg.Decode(data,w,h),token);
+                var tiff=DecodeTiff(data,token);
+                return Encode(tiff.Width,tiff.Height,tiff.Bgra,token);
             case "HG2":
                 var cat=Hg2Image.Decode(data,false,token);
                 return Encode(cat.Width,cat.Height,cat.Bgra,token);
@@ -31,7 +29,7 @@ internal static partial class LegacyPictures
         }
     }
 
-    private static (int Width,int Height) TiffSize(byte[] data)
+    private static PgdRaster DecodeTiff(byte[] data,CancellationToken token,bool singleRaster=false)
     {
         Need(data.Length>=14);
         bool big=data[0]=='M';
@@ -41,6 +39,7 @@ internal static partial class LegacyPictures
         Need(table>=8 && table<=data.Length-6);
         int rows=Word(table);
         Need(rows>0 && table+6+12L*rows<=data.Length);
+        if(singleRaster && Dword(table+2+12*rows)!=0)throw MultipleRasters();
         int width=0,height=0;
         for(int i=0;i<rows;i++)
         {
@@ -51,7 +50,9 @@ internal static partial class LegacyPictures
             if(field==256){Need(width==0);width=value;}
             else {Need(height==0);height=value;}
         }
-        return (width,height);
+        _=PixelCount(width,height);
+        token.ThrowIfCancellationRequested();
+        return new(){Width=width,Height=height,Bgra=HgJpeg.Decode(data,width,height)};
     }
 
     private static byte[] PngRc4(byte[] bytes,CancellationToken token)
@@ -79,8 +80,13 @@ internal static partial class LegacyPictures
     private static byte[] GaxPng(byte[] input,CancellationToken token)
     {
         Need(input.Length>=48);
-        Span<byte> key=input.AsSpan(4,16);
         var bytes=input.AsSpan(20);
+        DecryptCrowdData(input.AsSpan(4,16),bytes,token);
+        return bytes.ToArray();
+    }
+
+    internal static void DecryptCrowdData(Span<byte> key,Span<byte> bytes,CancellationToken token)
+    {
         for(int start=0;start<bytes.Length;start+=16)
         {
             if((start&0xffff)==0)token.ThrowIfCancellationRequested();
@@ -88,7 +94,6 @@ internal static partial class LegacyPictures
             for(int i=0;i<end;i++)bytes[start+i]^=key[i];
             if(end==16)NextGaxKey(key,bytes[start+14]);
         }
-        return bytes.ToArray();
     }
 
     private static void NextGaxKey(Span<byte> key,int code)

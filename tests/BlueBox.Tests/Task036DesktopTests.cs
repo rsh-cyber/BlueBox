@@ -12,13 +12,14 @@ using System.Windows.Threading;
 using BlueBox.Core;
 using BlueBox.Desktop;
 
-internal static class Task036DesktopTests
+internal static partial class Task036DesktopTests
 {
     private static readonly string[] Originals = ["原文甲・赤い橋", "原文乙・青い橋", "原文丙・白い橋", "原文丁・緑の橋"];
     private static readonly string[] Translations = ["红桥的译文", "蓝桥的译文", "白桥的译文", "绿桥的译文"];
 
     internal static void Run(string root, Action<string, Action> test, Action<Task> pump)
     {
+        RunTask114Translation(root, test, pump);
         test("TASK-036 WPF 翻译设置使用环回服务、保存密钥并导入项目说话人", () =>
         {
             using var server = new TranslationServer();
@@ -568,6 +569,7 @@ internal static class Task036DesktopTests
         internal int ModelRequests => Volatile.Read(ref modelRequests);
         internal int AuthorizedModelRequests => Volatile.Read(ref authorized);
         internal int Calls(int line) => calls.GetValueOrDefault(line);
+        internal readonly ConcurrentQueue<string> Messages = new();
         internal Gate Hold(int line) => gates[line] = new();
         internal void FailOnce(int line) => failures[line] = 0;
 
@@ -617,6 +619,7 @@ internal static class Task036DesktopTests
                     string message = payload.RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString()!;
                     int line = Array.FindIndex(Originals, marker => message.Contains(marker, StringComparison.Ordinal));
                     if (line < 0) throw new InvalidDataException("测试请求缺少原文。");
+                    Messages.Enqueue(message);
                     calls.AddOrUpdate(line, 1, (_, count) => count + 1);
                     if (failures.TryRemove(line, out _))
                     {

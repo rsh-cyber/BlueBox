@@ -138,7 +138,7 @@ internal static partial class LegacyPictures
         return FromPalette(width, height, indexes, palette, width, token, true);
     }
 
-    internal static (byte[] Body, string Ext) ReadAliceDcf(byte[] data, string directory, CancellationToken token)
+    internal static (byte[] Body, string Ext) ReadAliceDcf(byte[] data, string? directory, CancellationToken token)
     {
         var span = data.AsSpan();
         bool canvas = span.StartsWith("pcf "u8);
@@ -187,6 +187,7 @@ internal static partial class LegacyPictures
             return Encode(width, height, layer.Bgra, token);
         }
 
+        if (directory == null) throw new InvalidDataException("DCF 差分或画布图像需要核对伴随基底。");
         var name = span.Slice(28, nameLength).ToArray();
         int shift = nameLength % 7 + 1;
         for (int i = 0; i < name.Length; i++) name[i] = (byte)((name[i] << shift) | (name[i] >> (8 - shift)));

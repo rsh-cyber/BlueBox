@@ -83,7 +83,8 @@ internal static class BatchProbe
                 string result=directoryOnly?"directory-only":finding.NativeReadable?
                     (finding.Coverage?.VerifiedContent>0?"payload-sampled":"directory-read"):"candidate";
                 scan.Report.ReaderTrials.Add(new(source,reader,result,directoryOnly?"payload-unverified":finding.NativeReadable?"accepted":"directory-unverified",
-                    detail,directoryOnly?"核对主体条目的内容与分段":"逐项读取并验证实际载荷"){Selection=origin});
+                    detail,finding.Coverage?.NeedsXp3CoExtraction == true ? PackageCoverage.ProtectedXp3Hint :
+                    directoryOnly?"核对主体条目的内容与分段":"逐项读取并验证实际载荷"){Selection=origin});
                 if(finding.NativeReadable || directoryOnly || finding.Coverage!=null)return true;
                 warning=detail;
             }catch(Exception ex) when(ex is IOException or InvalidDataException or ArgumentException or OverflowException){

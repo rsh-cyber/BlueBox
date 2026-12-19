@@ -14,6 +14,37 @@ internal static class Task026PsbTests
 
     internal static void Run(string root, Action<string,Action> test)
     {
+        test("PIMG v3 保留头保护标记的明文索引可展开，原件与像素完整", () =>
+        {
+            byte[] bytes = RepackedV3();
+            byte[] original = (byte[])bytes.Clone();
+            var source = new ResourceSlice("archive.xp3", "event.pimg", 0, bytes.Length, bytes);
+            var items = PsbResources.Expand([source], default, (_, _, reason) => throw new Exception(reason)).ToArray();
+            var layer = items.Single(item => item.Name == "event.pimg.layers/body#base.png");
+            if (items[0] != source || layer.ParentResource != source.Name || !bytes.AsSpan().SequenceEqual(original))
+                throw new Exception("误标的 PIMG 原件或图层关联发生变化。");
+            CheckPixels(WrappedPictures.DecodePngPixels(layer.Decoded!, default));
+            using var stream = new MemoryStream(bytes, writable: false);
+            if (PsbResources.Inspect(stream, default) != 1)
+                throw new Exception("独立探测与嵌套提取结果不一致。");
+        });
+        test("PIMG v3 错误校验值、截断资源及其他保护标记不能误判为明文", () =>
+        {
+            byte[] badChecksum = RepackedV3();
+            badChecksum[40] ^= 1;
+            byte[] tableFlag = RepackedV3();
+            tableFlag[6] = 2;
+            byte[] bothFlags = RepackedV3();
+            bothFlags[6] = 3;
+            foreach (byte[] invalid in new[] { badChecksum, RepackedV3()[..^1], tableFlag, bothFlags })
+            {
+                var source = new ResourceSlice("archive.xp3", "event.pimg", 0, invalid.Length, invalid);
+                var errors = new List<string>();
+                var items = PsbResources.Expand([source], default, (_, _, reason) => errors.Add(reason)).ToArray();
+                if (items.Length != 1 || items[0] != source || errors.Count != 1)
+                    throw new Exception("错误索引产生派生文件或丢失诊断。");
+            }
+        });
         test("PSB v2 零标志掩码使用不同种子仍能导出纹理像素", () =>
         {
             foreach(uint key in new uint[]{0xc37a1465,0xd954de70})
@@ -91,6 +122,15 @@ internal static class Task026PsbTests
             if(x!=0 || y!=0)throw new Exception("DREF 混用了模型部件原点。");
             CheckPixels(image);
         });
+    }
+
+    private static byte[] RepackedV3()
+    {
+        byte[] data = PlainMotionFixture(3);
+        data[6] = 1;
+        // Independently computed with zlib.adler32 over the eight v3 header offsets.
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(40), 0x4f1b0558);
+        return data;
     }
 
     private static void CheckPixels(PgdRaster image)

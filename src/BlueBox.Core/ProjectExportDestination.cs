@@ -5,7 +5,8 @@ public static class ProjectExportDestination
 {
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
     private static readonly string[] ManagedFiles =
-        [CoExtractionPatchSnapshots.ProjectIndex, "assets.jsonl", CoExtractionProject.DialogueRelative, "分类索引.json"];
+        [CoExtractionPatchSnapshots.ProjectIndex, "assets.jsonl", CoExtractionProject.DialogueRelative, "分类索引.json",
+            "文本/辅助翻译.jsonl", "文本/翻译术语表.json"];
     private static readonly string[] ManagedFolders = [ProjectOrganizer.Folder, "诊断"];
 
     public static string Validate(ProjectSession project, string destination, CancellationToken token = default)

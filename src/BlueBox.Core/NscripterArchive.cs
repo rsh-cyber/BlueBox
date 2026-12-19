@@ -88,7 +88,11 @@ internal static class NscripterArchive
 
     private static string EntryWarning(string path, Entry entry, string issue) => $"{Path.GetFileName(path)}/{entry.Name}：{issue}";
 
-    private static List<Entry> ReadDirectory(FileStream input, string path, CancellationToken token)
+    internal static bool HasDirectory(Stream input, string path, int indexLimit, Action onLimit, CancellationToken token) =>
+        ReadDirectory(input, path, token, indexLimit, onLimit).Count > 0;
+
+    private static List<Entry> ReadDirectory(Stream input, string path, CancellationToken token,
+        int indexLimit = IndexLimit, Action? onLimit = null)
     {
         token.ThrowIfCancellationRequested();
         var layout = Path.GetExtension(path).ToLowerInvariant() switch
@@ -123,6 +127,11 @@ internal static class NscripterArchive
             long minimum = ns2 ? fields + 3 : count * (fields + 2L);
             if ((!ns2 && count == 0) || indexLength < minimum || indexLength > IndexLimit || dataStart > fileLength)
                 continue;
+            if (indexLength > indexLimit)
+            {
+                onLimit?.Invoke();
+                continue;
+            }
 
             input.Position = prefix + headerSize;
             var table = new byte[(int)indexLength];

@@ -12,7 +12,7 @@ internal static class ExternalIsoMedia
         internal long Size => End - Data;
     }
 
-    internal static bool Verify(FileStream stream, bool audioOnly, CancellationToken token)
+    internal static bool Verify(Stream stream, bool audioOnly, CancellationToken token)
     {
         var reader = new Reader(stream, token);
         var top = reader.Boxes(0, stream.Length);
@@ -146,7 +146,7 @@ internal static class ExternalIsoMedia
         return found.Length == 1 ? found[0] : null;
     }
 
-    private sealed class Reader(FileStream stream, CancellationToken token)
+    private sealed class Reader(Stream stream, CancellationToken token)
     {
         private int boxesRemaining = 8192;
         internal CancellationToken Token => token;

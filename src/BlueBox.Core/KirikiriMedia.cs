@@ -16,22 +16,25 @@ public static class KirikiriMedia
 
     public static string Identify(FileStream file) => Identify(file, requireAudioPayload: false);
 
-    internal static string Identify(FileStream file, bool requireAudioPayload)
+    internal static string Identify(FileStream file, bool requireAudioPayload) =>
+        Identify(file, file.Name, requireAudioPayload);
+
+    internal static string Identify(Stream file, string name, bool requireAudioPayload)
     {
         long position = file.Position;
         try
         {
             file.Position = 0;
-            return IdentifyHeader(file, requireAudioPayload);
+            return IdentifyHeader(file, name, requireAudioPayload);
         }
         finally { file.Position = position; }
     }
 
-    private static string IdentifyHeader(FileStream file, bool requireAudioPayload)
+    private static string IdentifyHeader(Stream file, string name, bool requireAudioPayload)
     {
         Span<byte> header=stackalloc byte[512];
         var h=header[..file.ReadAtLeast(header,header.Length,false)];
-        if(!Path.GetExtension(file.Name).Equals(".png",StringComparison.OrdinalIgnoreCase) && h.Length>=33 &&
+        if(!Path.GetExtension(name).Equals(".png",StringComparison.OrdinalIgnoreCase) && h.Length>=33 &&
             h[..8].SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}) && h[12..16].SequenceEqual("IHDR"u8))return ".png";
         if(h.Length>=20 && h.StartsWith("RIFF"u8) && h[8..].StartsWith("WEBP"u8) &&
             BinaryPrimitives.ReadUInt32LittleEndian(h[4..])+8L==file.Length &&
@@ -53,7 +56,7 @@ public static class KirikiriMedia
             header[body+8] is >=1 and <=15 && header[body+9]>0;
     }
 
-    private static bool HasAudioTrack(FileStream file, bool requirePayload)
+    private static bool HasAudioTrack(Stream file, bool requirePayload)
     {
         bool audio=false,video=false,localMedia=false;
         int budget=8192;

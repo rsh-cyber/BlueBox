@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using BlueBox.Core;
 using BlueBox.Desktop;
+using BlueBox.Tests;
 
 internal static class Program
 {
@@ -26,8 +27,36 @@ internal static class Program
     private static readonly List<object> Results = [];
     private static string Root = "";
     private static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
+    private static string? blockedDependency;
+    private static int blockedCount;
+
     private static void Test(string name, Action action)
     {
+        // A running test host may lose its backing file. Record the first incident once,
+        // before fixtures try to copy it or launch another test process.
+        if (name.Split(' ', 2)[0] is "TASK-025" or "TASK-030" or "TASK-036" or "TASK-038" or "TASK-042" or "TASK-043")
+        {
+            if (blockedDependency == null)
+            {
+                try
+                {
+                    using var stream = File.OpenRead(typeof(Program).Assembly.Location);
+                    if (stream.Length == 0) throw new IOException("测试程序集为空。");
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    blockedDependency = error.Message;
+                    Console.WriteLine("BLOCKED 测试环境受阻，无法读取测试程序集。" + blockedDependency);
+                }
+            }
+            if (blockedDependency != null)
+            {
+                blockedCount++;
+                Results.Add(new { name, passed = false, blocked = true, error = blockedDependency });
+                Console.WriteLine("BLOCKED " + name);
+                return;
+            }
+        }
         try { action(); Results.Add(new { name, passed = true }); Console.WriteLine("PASS " + name); }
         catch (Exception ex) { Results.Add(new { name, passed = false, error = ex.ToString() }); Console.WriteLine("FAIL " + name + " " + ex.Message); }
     }
@@ -36,6 +65,110 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] is "--check-flow" or "--check-flow1" or "--check-flow2" or "--check-flow3" or "--check-flow4")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunFlow(args[0]);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--build-tool-catalog")
+        {
+            OfficialTools.Build(Path.GetFullPath(args[1]));
+            return 0;
+        }
+        if (args.Length == 2 && args[0] == "--task081-isolation-host")
+            return TopicCIsolationTests.InterruptionHost(args[1]);
+        if (args.Length == 2 && args[0] == "--check-c2-intake")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            TopicCIntakeTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c2-compose")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            TopicCComposeTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c2-extract")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            TopicCExtractTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c2-compat")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            TopicCCompatTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task105-sabbat")
+        {
+            string? sabbatFolder = Environment.GetEnvironmentVariable("BLUEBOX_TEST_SABBAT_STEAM");
+            if (string.IsNullOrWhiteSpace(sabbatFolder) || !Directory.Exists(sabbatFolder) ||
+                Environment.GetEnvironmentVariable("BLUEBOX_TEST_TASK105_ALLOW_REAL") != "1") return 1;
+            Root = Path.GetFullPath(args[1]);
+            AgentPaths.KeepDisjoint(Path.GetFullPath(sabbatFolder), Root);
+            if (Directory.Exists(Root)) return 1;
+            Directory.CreateDirectory(Root);
+            _ = DataJson.Japanese;
+            Test("TASK-105 opt-in isolated Steam and scenario package verification",
+                () => TopicCExtractTests.CheckSabbat(Root, sabbatFolder));
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] is "--check-c2-inventory" or "--check-c3-inventory")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            TopicCEditionInventoryTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c1-isolation")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            TopicCIsolationTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] is "--check-c1-consent" or "--check-desktop")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            if (args[0] == "--check-desktop") TopicCConsentTests.RunDesktop(Root, Test);
+            else TopicCConsentTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] is "--check-topic-b" or "--check-b-diagnostics" or "--check-b-feedback"
+            or "--check-b-text" or "--check-b-resume" or "--check-b-media")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            if (args[0] is "--check-topic-b" or "--check-b-diagnostics" or "--check-b-feedback" or "--check-b-text" or "--check-b-resume")
+            {
+                InitializeWpfFixtures();
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            }
+            RunTopicB(args[0]);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] is "--check-topic-a" or "--check-a1" or "--check-a2" or "--check-a3"
+            or "--check-a4" or "--check-a5" or "--check-a6")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            if (args[0] is "--check-topic-a" or "--check-a3" or "--check-a5")
+            {
+                InitializeWpfFixtures();
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            }
+            RunTopicA(args[0]);
+            return WriteReport();
+        }
         if (args.Length == 4 && args[0] == "--task030-settings-worker")
             return Task030SettingsTests.RunWorker(args[1], args[2], int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture));
         if (args.Length > 0 && args[0] == "--task036-storage-child")
@@ -192,6 +325,209 @@ internal static class Program
             InitializeWpfFixtures();
             SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
             RunTask049();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task050")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            RunTask050();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task051")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask051();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task052")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask052();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task053")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask053();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task054")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask054();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task055")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            RunTask055();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task056")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask056();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task057")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask057();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task058")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            RunTask058();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task059")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask059();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task060")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask060();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task061")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask061();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task062")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask062();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task063")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask063();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task064")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask064();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task065")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask065();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task066")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask066();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task067")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask067();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task068")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask068();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task069")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask069();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task070")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask070();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task071")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask071();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task077")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            Task077Tests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task078")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            RunTask078();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task076")
+        {
+            Root = Path.GetFullPath(args[1]);
+            _ = DataJson.Japanese;
+            Task076Tests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task072")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask072();
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] is "--check-task073" or "--check-task073-a" or "--check-task073-b" or "--check-task073-c")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask073(args[0]);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] is "--check-task074" or "--check-task074-a" or "--check-task074-b" or "--check-task074-c")
+        {
+            Root = Path.GetFullPath(args[1]);
+            RunTask074(args[0]);
             return WriteReport();
         }
         if (args.Length == 2 && (args[0] is "--check-task034" or "--check-task035" or "--check-task036" or "--check-task037" or "--check-task038" or "--check-task039" or "--check-task039b" or "--check-task040" or "--check-task041" or "--check-task042" or "--check-task043" or "--check-task044" or "--check-task046"))
@@ -913,6 +1249,44 @@ RpgArtemisUpgradeTests.Run(Root, Test);
         RunTask046();
         RunTask048();
         RunTask049();
+        RunTask050();
+        RunTask051();
+        RunTask052();
+        RunTask053();
+        RunTask054();
+        RunTask055();
+        RunTask056();
+        RunTask057();
+        RunTask058();
+        RunTask059();
+        RunTask060();
+        RunTask061();
+        RunTask062();
+        RunTask063();
+        RunTask064();
+        RunTask065();
+        RunTask066();
+        RunTask067();
+        RunTask068();
+        RunTask069();
+        RunTask070();
+        RunTask071();
+        RunTask072();
+        RunTask073();
+        RunTask074();
+        Task076Tests.Run(Root, Test);
+        Task077Tests.Run(Root, Test);
+        RunTask078();
+        RunTopicA("--check-topic-a");
+        RunTopicB("--check-topic-b");
+        TopicCConsentTests.Run(Root, Test);
+        TopicCIsolationTests.Run(Root, Test);
+        TopicCEditionInventoryTests.Run(Root, Test);
+        TopicCCompatTests.Run(Root, Test);
+        TopicCExtractTests.Run(Path.Combine(Root, "c05"), Test);
+        TopicCComposeTests.Run(Path.Combine(Root, "c06"), Test);
+        TopicCIntakeTests.Run(Path.Combine(Root, "c07"), Test);
+        RunFlow("--check-flow");
         return WriteReport();
     }
     private static void RunTask023()
@@ -1170,10 +1544,175 @@ RpgArtemisUpgradeTests.Run(Root, Test);
         Task049RulesAndPathsTests.Run(Root, Test, Pump);
     }
 
+    private static void RunTask050()
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            Task050ArchiveTests.Run(Root, Test);
+            Task050StoreTests.Run(Root, Test);
+            Task050FallbackTests.Run(Root, Test);
+            Task050LocalEngineProtocolTests.Run(Root, Test);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    private static void RunTask051() => Task051LocalEngineUiTests.Run(Root, Test, Pump);
+
+    private static void RunTask052()
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            Task052LineageTests.Run(Root, Test);
+            Task052ScanTests.Run(Root, Test);
+            Task052ProtocolTests.Run(Root, Test);
+            Task052LocalEngineV2Tests.Run(Root, Test);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        Task051LocalEngineUiTests.RunReviewedConfirmationTest(Root, Test, Pump);
+    }
+
+    private static void RunTask053() => Task053LocalEngineUiV2Tests.Run(Root, Test, Pump);
+    private static void RunTask054() => Task054PostFieldTestFixTests.Run(Root, Test, Pump);
+
+    private static void RunTask055()
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try { Task055TelemetryCoreTests.Run(Root, Test); }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    private static void RunFlow(string mode)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(Root, "tool-flow")).FullName;
+        if (mode is "--check-flow" or "--check-flow1") FlowDiscoveryTests.Run(dir, Test);
+        if (mode is "--check-flow" or "--check-flow1") R4CandidateTests.Run(dir, Test);
+        if (mode is "--check-flow" or "--check-flow1") ResultLayoutTests.Run(dir, Test);
+        if (mode is "--check-flow" or "--check-flow2") ToolGuidanceTests.Run(dir, Test);
+        if (mode is "--check-flow" or "--check-flow2") R4SearchTests.Run(dir, Test);
+        if (mode is "--check-flow" or "--check-flow3") FlowMediaTests.Run(dir, Test);
+        if (mode is "--check-flow" or "--check-flow4") FlowQualityTests.Run(dir, Test);
+        if (mode is "--check-flow" or "--check-flow3") R4ProbeTests.Run(dir, Test);
+        if (mode is "--check-flow" or "--check-flow3") R4MediaTests.Run(dir, Test);
+        if (mode is "--check-flow" or "--check-flow4") R4MappingTests.Run(dir, Test);
+    }
+
+    private static void RunTopicB(string mode)
+    {
+        bool all = mode == "--check-topic-b";
+        if (all || mode == "--check-b-media") TopicBMediaTests.Run(Root, Test);
+        if (all || mode == "--check-b-diagnostics") TopicBDiagnosticTests.Run(Root, Test);
+        if (all || mode == "--check-b-text") TopicBTextTests.Run(Root, Test);
+        if (all || mode is "--check-b-diagnostics" or "--check-b-feedback") TopicBFeedbackTests.Run(Root, Test);
+        if (all || mode == "--check-b-resume") {
+            TopicBPathsTests.Run(Root, Test);
+            TopicBResumeTests.Run(Root, Test);
+            TopicBTransportTests.Run(Root, Test);
+            if (mode == "--check-b-resume") CoverageTests.RunUi(Root, Test, UntilIdle);
+        }
+    }
+
+    private static void RunTopicA(string mode)
+    {
+        bool all = mode == "--check-topic-a";
+        if (all || mode == "--check-a1") ToolLibraryTests.RunStore(Root, Test);
+        if (all || mode == "--check-a2") ToolLibraryTests.RunSearch(Root, Test);
+        if (all || mode == "--check-a3") ToolLibraryDesktopTests.Run(Root, Test);
+        if (all || mode == "--check-a4") CommunityToolTests.Run(Root, Test);
+        if (all || mode == "--check-a5") TopicAAgentTests.Run(Test, Root);
+        if (all || mode == "--check-a6") CompatibilityLibraryTests.Run(Test);
+    }
+    private static void RunTask078()
+    {
+        Task078ProposalTests.Run(Root, Test);
+        Task078DeliveryTests.Run(Root, Test);
+        Task078DesktopTests.Run(Root, Test);
+    }
+
+    private static void RunTask056() => Task056TelemetryUiTests.Run(Root, Test, Pump);
+    private static void RunTask057() => Task057TelemetryRecipeAndTitleTests.Run(Root, Test, Pump);
+    private static void RunTask058() => Task058CoExtractShareGuidanceTests.Run(Root, Test);
+    private static void RunTask059() => Task059TelemetryOutboxUxAndReliabilityTests.Run(Root, Test, Pump);
+    private static void RunTask060() => Task060SubmissionModeTests.Run(Root, Test, Pump);
+    private static void RunTask061() => Task061CpkTelemetryCoverageAndFallbackTests.Run(Root, Test, Pump);
+    private static void RunTask062() => Task062InspectAndProbeTests.Run(Root, Test);
+    private static void RunTask063()
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try { Task063DecodeAndDeclarativeCompressionTests.Run(Root, Test); }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    private static void RunTask064() => Task064LocalEngineDryRunTests.Run(Root, Test);
+
+    private static void RunTask065() => Task065VoiceAlignmentTests.Run(Root, Test);
+
+    private static void RunTask066() => Task066CoExtractionHardeningTests.Run(Root, Test);
+
+    private static void RunTask067() => Task067Xp3ModernTests.Run(Root, Test);
+
+    private static void RunTask068() => Task068Xp3Tests.Run(Root, Test);
+
+    private static void RunTask069() => Task069DiscTests.Run(Root, Test);
+
+    private static void RunTask070() => Task070DiscTests.Run(Root, Test);
+
+    private static void RunTask071()
+    {
+        Task071DiscTests.Run(Root, Test);
+        Task071MusicaTests.Run(Root, Test);
+        Task071FormatsATests.Run(Root, Test);
+        Task071FormatsBTests.Run(Root, Test);
+    }
+
+    private static void RunTask072()
+    {
+        var work = Path.Combine(Root, "task072");
+        Task072InterheartTests.Run(Directory.CreateDirectory(Path.Combine(work, "interheart")).FullName, Test);
+        Task072VoiceTests.Run(Directory.CreateDirectory(Path.Combine(work, "voice")).FullName, Test);
+        Task072CoverageTests.Run(Directory.CreateDirectory(Path.Combine(work, "coverage")).FullName, Test);
+    }
+
+    private static void RunTask073(string mode = "--check-task073")
+    {
+        _ = DataJson.Japanese;
+        string work = Directory.CreateDirectory(Path.Combine(Root, "task073")).FullName;
+        if (mode is "--check-task073" or "--check-task073-a") Task073BatchATests.Run(work, Test);
+        if (mode is "--check-task073" or "--check-task073-b") Task073UnrealTests.Run(work, Test);
+        if (mode is "--check-task073" or "--check-task073-c")
+        {
+            Task073SrpgPgmmTests.Run(work, Test);
+            Task073ClickteamGameCreatorTests.Run(work, Test);
+        }
+    }
+
+    private static void RunTask074(string mode = "--check-task074")
+    {
+        _ = DataJson.Japanese;
+        string work = Directory.CreateDirectory(Path.Combine(Root, "task074")).FullName;
+        if (mode is "--check-task074" or "--check-task074-a")
+        {
+            Task074SevenZipTests.Run(work, Test);
+            Task074CabinetTests.Run(work, Test);
+            Task074PyInstallerTests.Run(work, Test);
+        }
+        if (mode is "--check-task074" or "--check-task074-b")
+        {
+            Task074SwfTests.Run(work, Test);
+            Task074IcnsJpegTests.Run(work, Test);
+        }
+        if (mode is "--check-task074" or "--check-task074-c") Task074MusicTests.Run(work, Test);
+    }
+
     private static int WriteReport()
     {
         var failed = Results.Count(r => JsonSerializer.Serialize(r).Contains("\"passed\":false"));
-        DataJson.Save(Path.Combine(Root, "测试报告.json"), new { tests = Results.Count, passed = Results.Count - failed, failed, results = Results });
+        DataJson.Save(Path.Combine(Root, "测试报告.json"), new { tests = Results.Count, passed = Results.Count - failed, failed, blocked = blockedCount, blockedDependency, results = Results });
         return failed == 0 ? 0 : 1;
     }
     private static void Pump(Task pending)

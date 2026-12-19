@@ -43,7 +43,7 @@ internal sealed class CrossEntranceVoiceIndex
         budget=AppContext.GetData("BlueBox.VoiceBudget") is int configuredBudget?configuredBudget:DefaultProbeBudget;
         scripts=project.Assets.Where(a=>a.Kind is not ("audio" or "image" or "video"))
             .SelectMany(a=>new[]{a.Id,a.Name,a.Package}.Select(Key).Distinct(Names).Select(k=>(k,a))).ToLookup(v=>v.k,v=>v.a,Names);
-        var audio=project.Assets.Where(a=>a.Kind=="audio").ToList();
+        var audio=project.Assets.Where(a=>a.Kind=="audio" && !DiscImages.IsAudioTrack(a)).ToList();
         assetsByPath=audio.ToLookup(a=>a.RawPath,Names);
         audioByLeaf=audio.SelectMany(a=>Aliases(a).Select(v=>Path.GetFileName(Stem(v))).Distinct(Names).Select(k=>(k,a))).ToLookup(v=>v.k,v=>v.a,Names);
         var exported=audio.Select(a=>Key(a.Id)).ToHashSet(Names);

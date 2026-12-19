@@ -9,11 +9,11 @@ internal static class Bzip2Payload
     private static readonly uint[] CrcTable = CreateCrcTable();
 
     internal static byte[] Decode(ReadOnlySpan<byte> data, CancellationToken token, int? expected = null,
-        bool requireExactStream = false)
+        bool requireExactStream = false, int maxOutput = LegacyCompression.MaxOutput)
     {
         Require(data.Length >= 4 && data.StartsWith("BZh"u8) &&
             data[3] is >= (byte)'1' and <= (byte)'9', "流头");
-        Require(expected is not (<0 or >LegacyCompression.MaxOutput), "输出尺寸");
+        Require(maxOutput is >= 0 and <= LegacyCompression.MaxOutput && (!expected.HasValue || expected.Value >= 0 && expected.Value <= maxOutput), "输出尺寸");
         int limit = (data[3] - '0') * 100_000;
         var bits = new BurikoBits(data[4..]);
         byte[] symbols = new byte[limit];
@@ -38,7 +38,7 @@ internal static class Bzip2Payload
             int size = ReadSymbols(ref bits, symbols, token);
             Require(start < size, "排序起点");
             uint computed = InvertBlock(symbols.AsSpan(0, size), permutation, start, randomized,
-                output, expected ?? LegacyCompression.MaxOutput, token);
+                output, expected ?? maxOutput, token);
             Require(crc == computed, "块校验");
             combined = BitOperations.RotateLeft(combined, 1) ^ crc;
         }

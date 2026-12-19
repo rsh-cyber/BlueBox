@@ -88,7 +88,7 @@ internal static partial class LegacyPictures
         return new(x,y,w,h,count);
     }
 
-    private static (byte[] Body,string Ext) ReadGameSystemPicture(byte[] data,CancellationToken token)
+    private static (byte[] Body,string Ext) ReadGameSystemPicture(byte[] data,CancellationToken token,bool singleRaster=false)
     {
         var info=GameSystemImageHeader(data,data.Length);
         byte[] pixels=GameSystemBaseline(data.AsSpan(32,info.RgbEnd-32),info.Width,info.Height,token);
@@ -97,12 +97,15 @@ internal static partial class LegacyPictures
             var extension=data.AsSpan(info.RgbEnd);
             Need(extension.Length>=4);
             int size=I(extension,0);
+            if(singleRaster && size!=extension.Length-4)throw MultipleRasters();
             if(size>0)
             {
                 Need(size<=extension.Length-4);
                 ReadOnlySpan<byte> first=extension.Slice(4,size);
                 var layer=GameSystemLayerHeader(first,size);
                 int x=layer.X-info.X,y=info.Height+info.Y-(layer.Y-info.Y)-layer.Rows;
+                if(singleRaster && layer.Frames!=1)throw MultipleRasters();
+                if(singleRaster && (x<0 || y<0))throw new InvalidDataException("CHR 扩展图层超出画布。");
                 if(x>=0 && y>=0)
                 {
                     Need((long)x+layer.Width<=info.Width && (long)y+layer.Rows<=info.Height);

@@ -17,6 +17,65 @@ internal static class Task030SettingsTests
     {
         string work = Path.Combine(root, "task030-settings", Guid.NewGuid().ToString("N"));
 
+        if (OperatingSystem.IsWindows())
+        {
+            test("TASK-088 settings retry a transient replacement lock without losing preferences", () =>
+            {
+                string file = SettingsPath(work, "short-lock");
+                var store = new UserSettingsStore(file);
+                store.SetAutoCompose(true);
+                using var held = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var release = new Thread(() => { Thread.Sleep(450); held.Dispose(); });
+                release.Start();
+                try { store.SetAutoCompose(false); }
+                finally { release.Join(); }
+                Check(!store.Read().AutoCompose, "The pending settings change was not applied.");
+            });
+
+            foreach (bool exclusive in new[] { false, true })
+                test("TASK-088 busy settings preserve bytes on " + (exclusive ? "read" : "replace"), () =>
+                {
+                    string file = SettingsPath(work, exclusive ? "exclusive" : "deny-replacement");
+                    var store = new UserSettingsStore(file);
+                    store.SetAutoCompose(true);
+                    var original = File.ReadAllBytes(file);
+                    using (File.Open(file, FileMode.Open, FileAccess.Read, exclusive ? FileShare.None : FileShare.Read))
+                    {
+                        var watch = Stopwatch.StartNew();
+                        try { store.SetAutoCompose(false); throw new InvalidOperationException("Unexpected settings change."); }
+                        catch (IOException ex)
+                        {
+                            Check(ex.InnerException != null && ex.Message.Contains(file) && ex.Message.Contains("占用") &&
+                                ex.Message.Contains(exclusive ? "读取" : "写入") && ex.Message.Contains("稍后重试"),
+                                "Missing actionable lock diagnostic.");
+                            Check(watch.ElapsedMilliseconds is >= 1500 and <= 2500, $"Retry time {watch.ElapsedMilliseconds} ms.");
+                        }
+                    }
+                    Check(original.SequenceEqual(File.ReadAllBytes(file)) && store.Read().AutoCompose, "Settings changed under lock.");
+                });
+
+            test("TASK-088 read-only settings fail promptly without retry or replacement", () =>
+            {
+                string file = SettingsPath(work, "read-only");
+                var store = new UserSettingsStore(file);
+                store.SetAutoCompose(true);
+                var original = File.ReadAllBytes(file);
+                var attrs = File.GetAttributes(file);
+                try
+                {
+                    File.SetAttributes(file, attrs | FileAttributes.ReadOnly);
+                    var watch = Stopwatch.StartNew();
+                    try { store.SetAutoCompose(false); throw new InvalidOperationException("Replaced read-only file."); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        Check(watch.ElapsedMilliseconds < 1000 && !error.Message.Contains("占用"), "Retried read-only settings.");
+                    }
+                }
+                finally { File.SetAttributes(file, attrs); }
+                Check(original.SequenceEqual(File.ReadAllBytes(file)), "Read-only bytes changed.");
+            });
+        }
+
         test("TASK-030 Desktop output preference preserves externally registered projects and current preferences", () =>
         {
             string settings = SettingsPath(work, "output-preference");

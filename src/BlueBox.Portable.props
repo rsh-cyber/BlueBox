@@ -1,6 +1,7 @@
 <Project>
   <PropertyGroup>
-    <BlueBoxFFmpegDir Condition="'$(BlueBoxFFmpegDir)'==''">$(MSBuildThisFileDirectory)../../../04_工具/FFmpeg</BlueBoxFFmpegDir>
+    <BlueBoxFFmpegDir Condition="'$(BlueBoxFFmpegDir)'=='' and '$(BLUEBOX_FFMPEG_DIR)'!=''">$(BLUEBOX_FFMPEG_DIR)</BlueBoxFFmpegDir>
+    <BlueBoxFFmpegDir Condition="'$(BlueBoxFFmpegDir)'==''">$(MSBuildThisFileDirectory)../vendor/ffmpeg</BlueBoxFFmpegDir>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="$(MSBuildThisFileDirectory)../skill/**/*.md" Link="skill/%(RecursiveDir)%(Filename)%(Extension)"

@@ -25,7 +25,7 @@ internal static class AgentRulesExport
 
     private static string Organized(string relative) => ProjectOrganizer.Folder + "/" + relative;
 
-    internal static AgentResult Export(OrganizeRules? rules = null) => ExportEffective(rules ?? OrganizeRules.Load(AppContext.BaseDirectory));
+    internal static AgentResult Export(OrganizeRules? rules = null) => ExportEffective(rules ?? OrganizeRules.Load(BlindRoundPaths.DefaultState));
 
     private static AgentResult ExportEffective(OrganizeRules rules) => new(new
     {

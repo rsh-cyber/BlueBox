@@ -63,6 +63,7 @@ internal static class BrunsVoiceCandidates
             if(!assets.TryGetValue(match.AssetId,out var asset)||!SafeFiles.Within(asset.RawPath,project.Root)||
                 !(available?.Invoke(asset.RawPath)??File.Exists(asset.RawPath)))continue;
             foreach(var line in lines[match.LineId]){
+                if(line.ExternalVoiceAssetId!=null)continue;
                 line.VoiceName=Path.GetFileName(asset.RawPath);
                 line.VoiceEvidence=match.Method+" · 调用行 "+match.ScriptLine+(match.ResetLine is int reset?" · 起始行 "+reset:"");
                 if(match.ResetLine==null){line.VoicePaths=[asset.RawPath];line.VoiceStatus="script-filename";}

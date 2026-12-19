@@ -27,6 +27,7 @@ internal static class Task045EngineUpdateHardeningTests
         check("TASK-045 完整包和补丁包都拒绝用户数据与非 E5 模型", () => CheckPermanentArchiveProtection(root));
         check("TASK-045 拒绝替换冲突、目录删除和重解析点扫描", () => CheckUnsafeDeletions(root));
         check("TASK-045 PowerShell 更新和删除引擎文件，逐字节保留便携数据", () => CheckInstallAndRemove(root));
+        check("A1 升级替换官方库、失败回滚，真实本机 SQLite 和脚本备份均保留", () => CheckLibraryUpgrade(root));
         check("TASK-045 删除阶段锁定后回滚已删除、已替换和新建文件", () => CheckDeleteRollback(root));
         check("TASK-045 中断恢复还原已删除文件、缺失父目录与授权工具", () => CheckInterruptedDeletion(root));
         check("TASK-045 删除发生前外部改写不阻塞其余文件的恢复", () => CheckPreDetachRecovery(root));
@@ -145,6 +146,38 @@ internal static class Task045EngineUpdateHardeningTests
         finally { Directory.Delete(junction); }
         sample.CheckFile("outside-managed/keep.txt", "outside bytes");
         sample.CheckOriginal();
+    }
+
+    private static void CheckLibraryUpgrade(string root)
+    {
+        const string official = "工具库/官方工具库.sqlite3";
+        foreach (bool rollback in new[] {false, true})
+        {
+            var sample = new Fixture(root);
+            var lib = new ToolLibrary(sample.Root);
+            lib.Save(BlueBox.Tests.ToolLibraryTests.Example, "old script", 0);
+            lib.Save(BlueBox.Tests.ToolLibraryTests.Example, "current script", 1);
+            sample.Put(official, "old catalog");
+            sample.Put("zz-locked.dll", "old codec");
+            string[] files = ["Data/tool-library/local-tools.sqlite3", "Data/tool-library/scripts/layer-merge.txt",
+                "Data/tool-library/backups/layer-merge.txt"];
+            var before = files.ToDictionary(name => name, name => SafeFiles.HashFile(sample.PathTo(name)));
+            string zip = sample.Zip(NewProgram);
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Update))
+                archive.CreateEntryFromFile(Path.Combine(AppContext.BaseDirectory, official), official);
+            var update = sample.Prepare(zip, removals: ["zz-locked.dll"]);
+            var plan = PortableUpdateApplier.StageInstallAndCreateRunner(update, 0, FromVersion);
+            using (var locked = rollback ? File.Open(sample.PathTo("zz-locked.dll"), FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null)
+            using (var runner = Start(plan))
+                Require((Finish(runner, expectSuccess: !rollback) == 0) == !rollback, "工具库升级状态不符。");
+            sample.CheckCompleted(!rollback, rollback);
+            if (rollback) sample.CheckFile(official, "old catalog");
+            else Require(new ToolLibrary(sample.Root).Get("inspect").Source == "official", "升级后官方库不可用。");
+            foreach (var name in files)
+                Require(before[name] == SafeFiles.HashFile(sample.PathTo(name)), "工具库用户文件改变 " + name);
+            Require(new ToolLibrary(sample.Root).RestoreBackup("layer-merge", 2).Script == "old script", "更新后无法恢复脚本。");
+            sample.CheckProtectedFiles();
+        }
     }
 
     private static void CheckInstallAndRemove(string root)
@@ -360,7 +393,7 @@ internal static class Task045EngineUpdateHardeningTests
         return process.ExitCode;
     }
 
-    private static void CreateJunction(string link, string destination)
+    internal static void CreateJunction(string link, string destination)
     {
         var tools = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
         var start = new ProcessStartInfo(tools) { UseShellExecute = false, CreateNoWindow = true };

@@ -209,6 +209,14 @@ internal static partial class LegacyArchives
     private static bool ElfHedName(string name)=>name.Equals("cg",StringComparison.OrdinalIgnoreCase) ||
         name.Equals("voice",StringComparison.OrdinalIgnoreCase);
 
+    internal static string? ElfHedIndex(string path)
+    {
+        string pak = Path.ChangeExtension(path, ".pak");
+        if (File.Exists(pak)) return pak;
+        string hed = Path.ChangeExtension(path, ".hed");
+        return File.Exists(hed) ? hed : null;
+    }
+
     internal static string? ElfHedMap(string path,string root)
     {
         string boundary=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
@@ -224,16 +232,20 @@ internal static partial class LegacyArchives
     private static void ReadElfHed(DirectoryReader reader)
     {
         Check(ElfHedName(reader.Stem));
-        byte[] index=Sidecar(reader,reader.Stem+".pak");
+        string indexPath = ElfHedIndex(reader.PathName) ?? throw new InvalidDataException("Elf HED index is missing.");
+        using var indexStream = reader.OpenCompanion(indexPath);
+        Check(indexStream.Length is >= 8 and <= 8 + 200000 * 24);
+        byte[] index = new byte[(int)indexStream.Length];
+        indexStream.ReadExactly(index);
         Check(index.Length>=8 && At(index,"hed\0"u8));
         bool image=reader.Stem.Equals("cg",StringComparison.OrdinalIgnoreCase);
         int count=Count(U32(index.AsSpan(4))),width=image?8:24;
         Check(8L+width*count<=index.Length);
         string? map=ElfHedMap(reader.PathName,reader.Root);
         Check(map!=null);
-        var info=new FileInfo(map!);
-        Check(info.Length is >0 and <=8*1024*1024 && (info.Attributes&FileAttributes.ReparsePoint)==0);
-        using var input=new StreamReader(info.FullName,Encoding.ASCII,true);
+        using var mapStream = reader.OpenCompanion(map!);
+        Check(mapStream.Length is >0 and <=8*1024*1024);
+        using var input=new StreamReader(mapStream,Encoding.ASCII,true);
         var names=new List<(string Name,string Role)>(count);
         while(input.ReadLine() is {} line)
         {

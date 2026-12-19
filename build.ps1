@@ -1,21 +1,26 @@
-﻿param([switch]$SkipTests)
+﻿param(
+    [switch]$SkipTests,
+    [string]$DotnetExe = $env:BLUEBOX_DOTNET_EXE,
+    [string]$FFmpegDir = $env:BLUEBOX_FFMPEG_DIR
+)
 $ErrorActionPreference='Stop'
 $taskRoot=$PSScriptRoot
-$taskSdk='D:\gal解包\04_工具\dotnet-10\dotnet.exe'
-if(-not (Test-Path -LiteralPath $taskSdk)){
+if($DotnetExe -and (Test-Path -LiteralPath $DotnetExe -PathType Leaf)){
+ $taskSdk=$DotnetExe
+} else {
  $taskCommand=Get-Command dotnet -ErrorAction SilentlyContinue
- if(-not $taskCommand){throw '请安装 global.json 指定的 .NET 10 SDK，或使用工作区的本地 SDK。'}
+ if(-not $taskCommand){throw '请安装 global.json 指定的 .NET 10 SDK，或通过 -DotnetExe / BLUEBOX_DOTNET_EXE 指定 dotnet.exe 路径。'}
  $taskSdk=$taskCommand.Source
 }
 $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
 $env:DOTNET_CLI_HOME=Join-Path $taskRoot '.build-home'
 $localPackages=Join-Path $taskRoot '.packages'
-$sharedPackages='D:\gal解包\05_独立产品\蓝匣\.packages'
+$sharedPackages=$env:BLUEBOX_NUGET_FALLBACK
 $env:NUGET_PACKAGES=$localPackages
-$ffmpegDir='D:\gal解包\04_工具\FFmpeg'
+if(-not $FFmpegDir){$FFmpegDir=Join-Path $taskRoot 'vendor\ffmpeg'}
 $msbuildArgs=@("-c","Release","--nologo","-p:TreatWarningsAsErrors=true")
-if(Test-Path -LiteralPath $ffmpegDir){$msbuildArgs+="-p:BlueBoxFFmpegDir=$ffmpegDir"}
-if(Test-Path -LiteralPath $sharedPackages){$msbuildArgs+="-p:RestoreFallbackFolders=$sharedPackages"}
+if(Test-Path -LiteralPath (Join-Path $FFmpegDir 'ffmpeg.exe')){$msbuildArgs+="-p:BlueBoxFFmpegDir=$FFmpegDir"}
+if($sharedPackages -and (Test-Path -LiteralPath $sharedPackages)){$msbuildArgs+="-p:RestoreFallbackFolders=$sharedPackages"}
 & $taskSdk build (Join-Path $taskRoot 'BlueBox.slnx') @msbuildArgs
 if($LASTEXITCODE -ne 0){throw 'Build failed'}
 if(-not $SkipTests){

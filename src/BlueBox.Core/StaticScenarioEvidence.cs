@@ -11,6 +11,7 @@ internal sealed class StaticScenarioEvidence
     private readonly ILookup<string, AssetRecord> byId;
     private readonly ILookup<string, ScriptResourceUse> uses;
     private readonly Dictionary<string, bool> checkedScripts = new(StaticScenarioFiles.Names);
+    private readonly Dictionary<string, DiscVoiceEvidence?> discEvidence = new(StaticScenarioFiles.Names);
     internal bool IsCurrent { get; }
     internal StaticScenarioInventory Inventory => inventory;
 
@@ -47,6 +48,17 @@ internal sealed class StaticScenarioEvidence
         use.AdditionalSupportingScriptIds?.All(VerifyScript) != false;
 
     internal bool VerifyVoice(DialogueLine line, AssetRecord asset)
+    {
+        if (asset.DiscEntrance is { } entrance)
+        {
+            if (!discEvidence.TryGetValue(entrance, out var evidence))
+                discEvidence[entrance] = evidence = DiscVoiceEvidence.Open(project, entrance, token);
+            return evidence?.Verify(line, asset) == true;
+        }
+        return VerifyNativeVoice(line, asset);
+    }
+
+    internal bool VerifyNativeVoice(DialogueLine line, AssetRecord asset)
     {
         if (line.VoiceCall is not { ByteOffset: int offset } call || !VerifyScript(line.SourceScript)) return false;
         var calls = uses[asset.Id];

@@ -42,20 +42,44 @@ internal static class Xp3CxCatalog
     private const string FormatsFile = "Formats.dat";
     internal const int MaxJsonBytes = 2 * 1024 * 1024;
     internal const int MaxFormatsBytes = 8 * 1024 * 1024;
-    private const int MaxExternalProfiles = 128;
+    internal const int MaxExternalProfiles = 1024;
     private const int MaxTitles = 64;
     private const int MaxTitleLength = 256;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    internal sealed record Snapshot(IXp3PayloadProfile[] Profiles, string[] Diagnostics);
-    internal sealed record SourceProfiles(List<IXp3PayloadProfile> Profiles, int Rejected);
+    internal sealed record Snapshot(IXp3PayloadProfile[] Profiles, string[] Diagnostics)
+    {
+        private readonly Dictionary<string, IXp3PayloadProfile> verified = new(StringComparer.OrdinalIgnoreCase);
+
+        internal IXp3PayloadProfile? Prefer(string directory, uint tag)
+        {
+            lock (verified) return verified.GetValueOrDefault(CacheKey(directory, tag));
+        }
+
+        internal void Remember(string directory, uint tag, IXp3PayloadProfile profile)
+        {
+            lock (verified)
+            {
+                if (verified.Count == 64) verified.Clear();
+                verified[CacheKey(directory, tag)] = profile;
+            }
+        }
+
+        private static string CacheKey(string directory, uint tag) => $"{tag:X8}|{directory}";
+    }
+    internal sealed record SourceProfiles(List<IXp3PayloadProfile> Profiles, int Rejected)
+    {
+        internal int SourceRows { get; init; }
+        internal int SourceClasses { get; init; }
+        internal int UnknownRows { get; init; }
+    }
     internal sealed record Counts(string Directory, int Loaded, int BuiltIn, int External, int Diagnostics);
 
     private static readonly IEqualityComparer<IXp3PayloadProfile> Equivalent =
         EqualityComparer<IXp3PayloadProfile>.Create(HaveSameParameters, ParameterHash);
 
     internal static Snapshot Load(CancellationToken token = default) =>
-        Load(Path.Combine(AppContext.BaseDirectory, "Data", "profiles"), token);
+        Load(Path.Combine(BlindRoundPaths.DefaultState, "Data", "profiles"), token);
 
     internal static Counts PublicCounts(string portableRoot)
     {
@@ -141,13 +165,31 @@ internal static class Xp3CxCatalog
         {
             token.ThrowIfCancellationRequested();
             // JsonDocument validates token structure before decoding escaped text.
-            Xp3CxProfile? profile;
-            try { profile = ReadJsonProfile(row); }
+            IXp3PayloadProfile? profile;
+            try
+            {
+                profile = ReadJsonEntry(row);
+            }
             catch (InvalidOperationException) { profile = null; }
+            catch (JsonException) { profile = null; }
             if (profile != null) profiles.Add(profile);
             else rejected++;
         }
         return new(profiles, rejected);
+    }
+
+    private static IXp3PayloadProfile? ReadJsonEntry(JsonElement row)
+    {
+        if (row.ValueKind != JsonValueKind.Object) return null;
+        foreach (var field in row.EnumerateObject())
+        {
+            if (!field.Name.Equals("kind", StringComparison.OrdinalIgnoreCase)) continue;
+            return field.Value.ValueKind == JsonValueKind.String &&
+                Xp3ClassicProfile.KindFor(field.Value.GetString()) != Xp3ClassicKind.Unknown
+                ? Xp3ClassicProfile.Create(row.Deserialize<Xp3ClassicParameters>(Xp3ClassicProfile.JsonOptions))
+                : Xp3ModernProfile.Create(row.Deserialize<Xp3ModernParameters>(Xp3ModernProfile.JsonOptions));
+        }
+        return ReadJsonProfile(row);
     }
 
     private static Xp3CxProfile? ReadJsonProfile(JsonElement row)
@@ -197,7 +239,7 @@ internal static class Xp3CxCatalog
         };
     }
 
-    private static bool IsPermutation(ReadOnlySpan<byte> values, int expectedLength)
+    internal static bool IsPermutation(ReadOnlySpan<byte> values, int expectedLength)
     {
         if (values.Length != expectedLength) return false;
         int seen = 0;
@@ -216,7 +258,8 @@ internal static class Xp3CxCatalog
                 a.Leaves.AsSpan().SequenceEqual(b.Leaves) && a.Pairs.AsSpan().SequenceEqual(b.Pairs) &&
                 a.Singles.AsSpan().SequenceEqual(b.Singles) && a.Table.AsSpan().SequenceEqual(b.Table),
             (Xp3NekoProfile a, Xp3NekoProfile b) => a.Seed.AsSpan().SequenceEqual(b.Seed),
-            (Xp3ByteXorProfile a, Xp3ByteXorProfile b) => a.Kind == b.Kind && a.Key == b.Key,
+            (Xp3ClassicProfile a, Xp3ClassicProfile b) => a.Fingerprint == b.Fingerprint,
+            (Xp3ModernProfile a, Xp3ModernProfile b) => a.Fingerprint == b.Fingerprint,
             _ => ReferenceEquals(first, second)
         };
 
@@ -233,11 +276,8 @@ internal static class Xp3CxCatalog
             hash.AddBytes(cx.Table);
         }
         else if (profile is Xp3NekoProfile neko) hash.AddBytes(neko.Seed);
-        else if (profile is Xp3ByteXorProfile xor)
-        {
-            hash.Add(xor.Kind);
-            hash.Add(xor.Key);
-        }
+        else if (profile is Xp3ClassicProfile classic) hash.Add(classic.Fingerprint);
+        else if (profile is Xp3ModernProfile modern) hash.Add(modern.Fingerprint);
         return hash.ToHashCode();
     }
 }

@@ -111,6 +111,64 @@ internal static partial class KagScript
         if(text.Length>0)yield return new("",text.ToString());
     }
 
+    private static string AudioCallKind(string storage, bool conditional)
+    {
+        if (conditional) return "conditional";
+        if (storage.IndexOfAny(['&', '%', '*', '|', '[']) >= 0) return "dynamic";
+        string path = "/" + storage.Replace('\\', '/');
+        if (path.Contains("/voice/", StringComparison.OrdinalIgnoreCase)) return "static-voice";
+        if (path.Contains("/se/", StringComparison.OrdinalIgnoreCase) || path.Contains("/sfx/", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains("/effect/", StringComparison.OrdinalIgnoreCase)) return "effect";
+        return "unclassified";
+    }
+
+    private sealed record AudioLocation(int Line, string Kind);
+    private sealed class AudioCallAudit
+    {
+        public Dictionary<string, int> ByKind { get; } = [];
+        public List<AudioLocation> Examples { get; } = [];
+        public bool Truncated { get; private set; }
+        internal void Record(int line, string kind)
+        {
+            ByKind[kind] = ByKind.GetValueOrDefault(kind) + 1;
+            if (Examples.Count < 8) Examples.Add(new(line, kind));
+            else Truncated = true;
+        }
+    }
+
+    // Audit the tags before the binding filter. A dynamic playse may be an effect, and is never a binding.
+    internal sealed class AudioCallReader
+    {
+        private string block = "";
+        private int conditionalDepth;
+        public int SkippedLongLines { get; private set; }
+
+        internal void Read(ReadOnlySpan<char> source, string script, int number, Action<string, int, string> observe)
+        {
+            var line = source.Trim();
+            if (line.IsEmpty || line[0] is ';' or '*' || line[0] != '@' && !line.Contains('[')) return;
+            if (line.Length > 16384) { SkippedLongLines++; return; }
+            if (line.IndexOf("playse", StringComparison.OrdinalIgnoreCase) < 0 &&
+                line.IndexOf("script", StringComparison.OrdinalIgnoreCase) < 0 &&
+                line.IndexOf("macro", StringComparison.OrdinalIgnoreCase) < 0 &&
+                line.IndexOf("ignore", StringComparison.OrdinalIgnoreCase) < 0 &&
+                line.IndexOf("if", StringComparison.OrdinalIgnoreCase) < 0) return;
+            foreach (var tag in Tokens(line.ToString()))
+            {
+                if (block.Length > 0) { if (tag.Name == block) block = ""; continue; }
+                if (tag.Name is "macro" or "iscript" or "ignore")
+                {
+                    block = tag.Name == "macro" ? "endmacro" : tag.Name == "iscript" ? "endscript" : "endignore";
+                    continue;
+                }
+                if (tag.Name == "if") conditionalDepth++;
+                if (tag.Name == "endif" && conditionalDepth > 0) conditionalDepth--;
+                if (tag.Name != "playse") continue;
+                observe(script, number, AudioCallKind(Value(tag, "storage"), conditionalDepth > 0 || Value(tag, "cond").Length > 0));
+            }
+        }
+    }
+
     // Record a voice alias only if its readable macro body forwards a literal argument to playse.
     private static Dictionary<string,string> VoiceMacros(IEnumerable<Script> scripts)
     {
@@ -222,12 +280,14 @@ internal static partial class KagScript
             }else row.VoiceStatus="missing-reference";
         }
     }
-    private static List<DialogueLine> Parse(Script script,Dictionary<string,string> macros,MacroLibrary library,VoiceIndex audio,string root,CancellationToken token)
+    private static List<DialogueLine> Parse(Script script,Dictionary<string,string> macros,MacroLibrary library,VoiceIndex audio,
+        string root,CancellationToken token, AudioCallAudit audioCalls, bool stageAudit = false)
     {
         var output=new List<DialogueLine>();
         using var input=new StringReader(script.Body);
         bool needsDialogueMarker=false;
-        int number=0,voiceLine=0;string block="",voice="",speaker="",evidence="";
+        bool choice=false;
+        int number=0,voiceLine=0,conditionalDepth=0;string block="",voice="",speaker="",evidence="";
         var adjacent = new AdjacentValues();
         var pageBookmarks = KagFlatPageAlignment.AdjacentBookmarks(script.Body, token);
         FlowOutcome? flow = null;
@@ -264,7 +324,7 @@ internal static partial class KagScript
                 if(needsDialogueMarker && !message.StartsWith('「') && !message.StartsWith('『'))voice=speaker=evidence="";
                 needsDialogueMarker=false;
                 var row=new DialogueLine{Id=script.Asset.Id+"#"+number+"."+output.Count,TextId=output.Count,SourceScript=script.Asset.Id,SourceLine=number,
-                    Kind="script-text",KagLabel=label,RawText=raw,Original=message,Speaker=speaker,VoiceStatus="no-direct-reference"};
+                    Kind=choice?"choice":"script-text",KagLabel=label,RawText=stageAudit?message:raw,Original=message,Speaker=speaker,VoiceStatus="no-direct-reference"};
                 if (flow is { SpeakerSeen: true } && speaker.Length == 0)
                 {
                     row.SpeakerBindingStatus = "unresolved";
@@ -304,6 +364,12 @@ internal static partial class KagScript
                 }
                 if(t.Name==""){text.Append(t.Data);continue;}
                 if(t.Name=="r"){text.Append('\n');continue;}
+                if(stageAudit && t.Name is "link" or "endlink"){
+                    Emit();ClearFlow();choice=t.Name=="link";voice=speaker=evidence="";continue;
+                }
+                if(stageAudit && t.Name is "choice" or "select" or "button" && Value(t,"text") is {Length:>0} caption){
+                    Emit();ClearFlow();voice=speaker=evidence="";choice=true;text.Append(caption);Emit();choice=false;continue;
+                }
                 if(t.Name==">>"){needsDialogueMarker=false;continue;}
                 if(t.Name is "<<" or "p" or "pl" or "l" || library.PageEnd(t)!=null){Emit();ClearFlow(preserveResets: true);continue;}
                 if(t.Name is "speaker" or "name"){Emit();ClearFlow();needsDialogueMarker=false;string n=Value(t,"name");speaker=n.StartsWith('&')||n.StartsWith('%')?"":n;continue;}
@@ -319,15 +385,20 @@ internal static partial class KagScript
                     evidence=$"KAG 角色标签 {t.Name}.vo · 第 {number} 行";
                     continue;
                 }
-                if(t.Name=="playse"){
+                if(t.Name=="playse" || stageAudit && t.Name=="voice"){
                     Emit();ClearFlow();needsDialogueMarker=false;string n=Value(t,"storage");voice="";
-                    if(Value(t,"cond").Length==0 && (Regex.IsMatch(Key(n),@"(?:^|/)voice/",RegexOptions.IgnoreCase) || audio.InVoiceBank(n))){
+                    bool conditional = Value(t, "cond").Length > 0;
+                    audioCalls.Record(number, AudioCallKind(n, conditional || conditionalDepth > 0));
+                    if(!conditional && (Regex.IsMatch(Key(n),@"(?:^|/)voice/",RegexOptions.IgnoreCase) || audio.InVoiceBank(n)
+                        || stageAudit && (t.Name=="voice" || n.StartsWith('&') || n.StartsWith('%')))){
                         voiceLine=number;voice=n;evidence=$"KAG playse · 第 {number} 行";
                     }
                     continue;
                 }
                 if (t.Name is "if" or "elsif" or "else" or "endif")
                 {
+                    if (t.Name == "if") conditionalDepth++;
+                    if (t.Name == "endif" && conditionalDepth > 0) conditionalDepth--;
                     Emit();
                     adjacent.ReadBranch(t.Name);
                     ClearFlow(clearAdjacent: false);
@@ -412,10 +483,11 @@ internal static partial class KagScript
             foreach(var script in package){
                 var library=catalog.For(script);
                 libraries.Add(script.Asset.Id,library);
-                var rows=Parse(script,macros,library,audio,project.Root,token);
+                var audioCalls = new AudioCallAudit();
+                var rows=Parse(script,macros,library,audio,project.Root,token,audioCalls);
                 KagTextContent.Classify(script.Asset.Name,script.Body,rows);
                 lines.AddRange(rows);report.ParsedScripts++;
-                report.Scripts.Add(new{script.Asset.Id,script.Encoding,lines=rows.Count,roles=rows.GroupBy(l=>l.TextFolder).ToDictionary(g=>g.Key,g=>g.Count()),bindings=rows.Count(l=>l.VoicePaths.Count>0)});
+                report.Scripts.Add(new{script.Asset.Id,script.Encoding,lines=rows.Count,roles=rows.GroupBy(l=>l.TextFolder).ToDictionary(g=>g.Key,g=>g.Count()),bindings=rows.Count(l=>l.VoicePaths.Count>0),audioCalls});
                 progress?.Report(new(){Stage="解析 KAG 剧本",Message=script.Asset.Name,Current=report.ParsedScripts,Total=report.ScriptFiles});
             }
         }

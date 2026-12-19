@@ -10,7 +10,7 @@ public static partial class TlgImage
     private const int Tlg6TileSize = 8;
     private static readonly byte[][] RiceWidths = BuildRiceWidths();
 
-    private static PgdRaster Decode6(ReadOnlySpan<byte> data, CancellationToken token)
+    private static PgdRaster Decode6(ReadOnlySpan<byte> data, int maxPixels, CancellationToken token)
     {
         var input = new Reader(data);
         int channels = input.Byte();
@@ -18,7 +18,7 @@ public static partial class TlgImage
             throw BadTlg6("通道数、数据标志、颜色类型或外部 Golomb 表待支持。");
 
         int width = input.Number(), height = input.Number(), maxBits = input.Number();
-        if (width is < 1 or > 32768 || height is < 1 or > 32768 || (long)width * height > PgdDecoder.MaxPixels ||
+        if (width is < 1 or > 32768 || height is < 1 or > 32768 || (long)width * height > maxPixels ||
             maxBits is < 1 or > 0x3fffffff || (long)maxBits > 8L * input.Remaining)
             throw BadTlg6("画布尺寸或位流长度上限无效。");
 

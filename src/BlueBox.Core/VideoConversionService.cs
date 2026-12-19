@@ -15,8 +15,11 @@ public sealed class VideoConversionReport
     public int Preserved { get; set; }
     public int Failed { get; set; }
     public List<string> Issues { get; }=[];
+    public List<VideoConversionFailure> Failures { get; } = [];
     public List<Mpeg2RecoveryEvidence> Mpeg2Recoveries { get; } = [];
 }
+
+public sealed record VideoConversionFailure(string Asset, string? Original, bool OriginalVerified, string Reason);
 
 public sealed record Mpeg2RecoveryEvidence(string Asset, int BadVideoFrames, int BadAudioFrames, long DecodedVideoFrames,
     long VideoPayloadBytes, long AudioPayloadBytes, double InputSeconds, double Mp4Seconds);
@@ -68,6 +71,7 @@ public static class VideoConversionService
             foreach(var a in assets){
                 token.ThrowIfCancellationRequested();
                 progress?.Report(new(){Stage="视频转 MP4",Message=a.Name,Current=processed,Total=assets.Count});
+                string? verifiedPath = null;
                 try{
                     if(project.Document.Engine==BurikoArchive.Engine && a.MediaExtension==".bm")
                         throw new InvalidDataException("BF_Movie 动画原件已导出，当前尚无 MP4 转换器。");
@@ -76,6 +80,7 @@ public static class VideoConversionService
                     using var sourceGuard = File.Open(a.RawPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                     string original=FileHash(a.RawPath,token);
                     if(!string.Equals(original,a.Sha256,StringComparison.OrdinalIgnoreCase))throw new IOException("视频原件与提取记录的 SHA-256 不一致。");
+                    verifiedPath = Path.GetRelativePath(project.Root, a.RawPath);
                     if (IsOmv(a.RawPath) && a.Error.Length > 0) throw new InvalidDataException(a.Error);
                     if (IsOmv(a.RawPath) && SiglusOmv.Inspect(a.RawPath).PreviewIssue.Length > 0)
                     {
@@ -119,7 +124,10 @@ public static class VideoConversionService
                     if (a.VideoRecovery is { } evidence) report.Mpeg2Recoveries.Add(evidence);
                 }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException or JsonException or System.ComponentModel.Win32Exception){
                     a.VideoIssue=ex.Message;a.VideoMp4="";a.PreviewPath="";a.PreviewSha256="";a.PreviewByteLength=0;a.VideoRecovery=null;
-                    a.State="原视频已保留，MP4 未完成";report.Failed++;report.Issues.Add(a.Name+"："+ex.Message);
+                    a.State = verifiedPath != null ? "原视频已保留，MP4 未完成" : "原件未通过核对，MP4 未完成";
+                    report.Failures.Add(new(a.Name, verifiedPath, verifiedPath != null, ex.Message));
+                    report.Failed++;
+                    report.Issues.Add(a.Name+"："+ex.Message);
                 }
                 processed++;
             }

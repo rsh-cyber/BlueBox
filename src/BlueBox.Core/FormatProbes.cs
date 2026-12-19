@@ -136,6 +136,7 @@ internal static class FormatProbes
             var info=Xp3Archive.Inspect(file.Path,origin,scan.Xp3Profiles,scan.Token);
             bool temporary=PackageCoverage.IsTemporaryWorker(file.Name) && info.ContentEntries==0;
             var coverage=new PackageCoverage{
+                Format=format,PeripheralKind=file.PeripheralKind,
                 Temporary=temporary,DirectoryReadable=info.DirectoryEntries>0 || info.PlaceholderEntries>0 || info.RejectedEntries>0 || info.HasNameMap,
                 DirectoryEntries=info.DirectoryEntries,ContentEntries=info.ContentEntries,HasNameMap=info.HasNameMap,
                 MappedEntries=info.MappedEntries,RejectedEntries=info.RejectedEntries,PlaceholderEntries=info.PlaceholderEntries,
@@ -144,7 +145,8 @@ internal static class FormatProbes
             };
             scan.Findings.Add(new(){File=file,EngineId=engine,Format=format,Role="archive",Coverage=coverage,Strong=!temporary,
                 NativeReadable=!temporary && info.VerifiedContent>0,Entries=temporary?0:info.DirectoryEntries,EmbeddedOffset=info.ArchiveOrigin,
-                Description=temporary?"临时工作包，单独记录":coverage.DirectoryReadable?"XP3 目录与内容抽验已记录":"封包头匹配，XP3 目录未通过检查",
+                Description=temporary?"临时工作包，单独记录":coverage.NeedsXp3CoExtraction?PackageCoverage.ProtectedXp3Hint:
+                    coverage.DirectoryReadable?"XP3 目录与内容抽验已记录":"封包头匹配，XP3 目录未通过检查",
                 Warning=info.Warning});
             return;
         }

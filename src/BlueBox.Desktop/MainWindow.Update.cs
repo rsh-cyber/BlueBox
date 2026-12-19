@@ -157,7 +157,9 @@ public partial class MainWindow
     {
         if (_closeRequested || _appUpdateCancellation != null ||
             _appUpdateOffer is not { Manifest: { } manifest, SelectedPackage: { } package } offer) return;
-        if (AppUpdateRestartBlocked()) return;
+        // A background co-task may keep running while a package downloads. No installer
+        // handoff or restart is allowed until the final check below also sees a quiet host.
+        if (_preparedAppUpdate == null && AppUpdateDownloadBlocked()) return;
 
         if (_preparedAppUpdate == null)
         {
@@ -210,6 +212,14 @@ public partial class MainWindow
     }
 
     private bool AppUpdateRestartBlocked()
+    {
+        if (AppUpdateDownloadBlocked()) return true;
+        if (!CoTaskRestartBusy()) return false;
+        UpdateStatusText.Text = "更新已准备好。请等待共解任务结束，或取消未授权的任务后再重启安装。";
+        return true;
+    }
+
+    private bool AppUpdateDownloadBlocked()
     {
         if (!_busy && _auxOperation == null && _videoSaveCancellation == null && !TranslationSettingsView.HasActiveLocalOperations &&
             _portraitBatchWindow?.HasActiveExport != true) return false;

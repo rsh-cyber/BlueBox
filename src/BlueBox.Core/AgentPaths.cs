@@ -13,6 +13,18 @@ internal static class AgentPaths
         throw new ArgumentException("输入路径不存在或类型错误：" + path);
     }
 
+    internal static (string Path, string Root) GameInput(string path)
+    {
+        string full = Validate(path);
+        if (Directory.Exists(full))
+        {
+            string root = Path.TrimEndingDirectorySeparator(full);
+            return (root, root);
+        }
+        if (DiscImages.IsImagePath(full) && File.Exists(full)) return (full, Path.GetDirectoryName(full)!);
+        throw new ArgumentException("输入路径须为现有的游戏文件夹或受支持的光盘镜像：" + path);
+    }
+
     internal static string Output(string path, bool? directory = null)
     {
         string full = Validate(path);

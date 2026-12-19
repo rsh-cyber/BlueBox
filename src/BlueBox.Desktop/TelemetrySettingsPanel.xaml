@@ -1,0 +1,103 @@
+<UserControl x:Class="BlueBox.Desktop.TelemetrySettingsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel>
+            <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="线索与隐私" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,18,0">
+                            <TextBlock Text="会包含" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <TextBlock Style="{StaticResource MutedText}"
+                                       Text="扩展名统计、64 字节文件头与 32 字节文件尾的魔数、PE Overlay 的 64 字节魔数、公开白名单内的运行时特征、解包失败分类统计、游戏标题（可选，用于识别对应作品），以及你手动投稿的本机引擎配方。工具投稿还包含你确认的说明和脚本全文。"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="绝不包含" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <TextBlock Style="{StaticResource MutedText}"
+                                       Text="不附带本地绝对路径、Windows 用户名、素材文件、剧情台词、API Key 或本地签章。技术字节样本会筛查可读内容，可在发件箱预览。"/>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="自动采集授权" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                    <CheckBox x:Name="TelemetryEnabledCheckBox" Content="参与蓝匣引擎识别改进（匿名回传脱敏线索）"
+                              FontWeight="SemiBold" IsEnabled="False" Checked="ConsentChanged" Unchecked="ConsentChanged"/>
+                    <CheckBox x:Name="CollectUnknownCheckBox" Content="扫描遇到未知引擎时自动记录线索"
+                              Margin="22,9,0,0" IsEnabled="False" Checked="ConsentChanged" Unchecked="ConsentChanged"/>
+                    <CheckBox x:Name="CollectFailureCheckBox" Content="内置解包出现失败或高拒绝时记录异常统计"
+                              Margin="22,8,0,0" IsEnabled="False" Checked="ConsentChanged" Unchecked="ConsentChanged"/>
+                <TextBlock Text="自动采集默认关闭。首次参与时，请勾选愿意自动记录的类型。手动反馈须经确认，本机引擎配方由你在发件箱点击「立即发送」。"
+                               Style="{StaticResource MutedText}" Margin="0,9,0,0"/>
+                    <TextBlock x:Name="TelemetryPreferenceStatusText" Style="{StaticResource MutedText}" Visibility="Collapsed"
+                               Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"/>
+                    <Expander x:Name="TelemetryEndpointExpander" Header="高级：自定义中转地址" Margin="0,10,0,0">
+                        <StackPanel Margin="20,8,0,0">
+                            <TextBlock Text="填写完整的 HTTPS 投递地址。留空使用蓝匣官方中转。" Style="{StaticResource MutedText}"/>
+                            <DockPanel Margin="0,6,0,0">
+                                <Button x:Name="SaveTelemetryEndpointButton" DockPanel.Dock="Right" Content="保存地址"
+                                        IsEnabled="False" Margin="8,0,0,0" Click="SaveEndpointClicked"/>
+                                <TextBox x:Name="TelemetryEndpointBox" VerticalContentAlignment="Center" IsEnabled="False"
+                                         AutomationProperties.Name="自定义中转地址" TextChanged="EndpointEdited"/>
+                            </DockPanel>
+                            <TextBlock x:Name="TelemetryEndpointErrorText" Foreground="#AC2828" TextWrapping="Wrap"
+                                       Visibility="Collapsed" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <WrapPanel>
+                        <TextBlock Text="发件箱" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Button x:Name="IssueOutboxButton" Content="问题反馈发件箱" Padding="10,5" Margin="12,0,0,4" Click="OpenIssueOutbox"/>
+                    </WrapPanel>
+                    <TextBlock Style="{StaticResource MutedText}" Text="问题反馈另有独立发件箱。工具投稿只可逐条手动发送或离线导出，批量发送和导出线索包均不含工具源码。"/>
+                    <TextBlock x:Name="TelemetrySummaryText" Text="尚未读取发件箱" Style="{StaticResource MutedText}"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <ListBox x:Name="TelemetryPendingList" SelectedValuePath="EventId" Margin="0,10,0,8" MaxHeight="270"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.ScrollUnit="Pixel"
+                             AutomationProperties.Name="待发送线索" SelectionChanged="PendingSelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="5,4">
+                                    <TextBlock Text="{Binding Kind}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Details}" Style="{StaticResource MutedText}"/>
+                                    <TextBlock Text="{Binding Delivery}" Style="{StaticResource MutedText}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <WrapPanel>
+                        <Button x:Name="PreviewTelemetryButton" Content="预览明文 JSON" IsEnabled="False" Margin="0,0,6,6" Click="PreviewClicked"/>
+                        <Button x:Name="SendToolButton" Content="发送选中投稿" IsEnabled="False" Visibility="Collapsed" Margin="0,0,6,6"
+                                Style="{StaticResource Primary}" Click="SendToolClicked"/>
+                        <Button x:Name="ExportToolPostButton" Content="离线导出" IsEnabled="False" Visibility="Collapsed" Margin="0,0,6,6"
+                                Click="ExportToolPostClicked"/>
+                        <Button x:Name="FlushTelemetryButton" Content="立即发送" IsEnabled="False" Margin="0,0,6,6"
+                                Style="{StaticResource Primary}" Click="FlushClicked"/>
+                        <Button x:Name="ExportTelemetryButton" Content="导出线索包" IsEnabled="False" Margin="0,0,6,6" Click="ExportClicked"/>
+                        <Button x:Name="DeleteTelemetryButton" Content="删除选中" IsEnabled="False" Margin="0,0,6,6" Click="DeleteClicked"/>
+                        <Button x:Name="ClearTelemetryButton" Content="清空发件箱" IsEnabled="False" Margin="0,0,6,6" Click="ClearClicked"/>
+                        <Button x:Name="RefreshTelemetryButton" Content="刷新队列" IsEnabled="False" Margin="0,0,6,6" Click="RefreshClicked"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="ToolPostHint" Style="{StaticResource MutedText}" Visibility="Collapsed"
+                               Text="工具投稿是确认时的副本。若已修改本机工具，请删除旧投稿，重新预览并确认。"/>
+                    <TextBlock x:Name="TelemetryStatusText" Style="{StaticResource MutedText}" Visibility="Collapsed"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <TextBox x:Name="TelemetryPreviewBox" IsReadOnly="True" Visibility="Collapsed" Height="230" Margin="0,8,0,0"
+                             FontFamily="Consolas,Microsoft YaHei UI" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                             AutomationProperties.Name="脱敏 JSON 明文预览"/>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

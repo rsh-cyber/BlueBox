@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
@@ -35,15 +36,23 @@ internal static class Task046UiAndSingleInstanceTests
             finally { window.Close(); }
         });
 
-        test("TASK-047 正式版项目清单默认采用 1.0.0 程序集版本", () =>
+        // Determine the expected channel from the test build, independently of the product binaries.
+        string expectedVersion = typeof(Task046UiAndSingleInstanceTests).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+', 2)[0];
+        string expectedChannel = AppSemanticVersion.Parse(expectedVersion).IsPrerelease ? "预发布" : "正式版";
+        test($"TASK-047 {expectedChannel}项目清单默认采用当前程序集版本", () =>
         {
+            string? assemblyVersion = typeof(AppUpdateService).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+', 2)[0];
             string version = AppUpdateService.CurrentVersion;
             string projectVersion = new ProjectDocument().AppVersion;
-            Check(version == "1.0.0" && projectVersion == version,
-                $"发行版本应为 1.0.0 且与项目清单一致，实际为 {version} / {projectVersion}。");
+            Check(AppSemanticVersion.TryParse(assemblyVersion, out var release) && assemblyVersion == expectedVersion &&
+                release.IsPrerelease == (expectedChannel == "预发布") &&
+                release.CompareTo(AppSemanticVersion.Parse("1.0.0")) >= 0 && version == assemblyVersion && projectVersion == version,
+                $"程序集、发行版和项目清单应采用相同的{expectedChannel}版本，实际为 {assemblyVersion} / {version} / {projectVersion}。");
         });
 
-        test("TASK-047 WPF 标题和侧栏正确显示正式版版本", () =>
+        test($"TASK-047 WPF 标题和侧栏正确显示{expectedChannel}版本", () =>
         {
             string home = Directory.CreateDirectory(Path.Combine(root, "task047-version")).FullName;
             var window = new MainWindow(true, Path.Combine(home, "Data", "settings.json"))
@@ -56,7 +65,7 @@ internal static class Task046UiAndSingleInstanceTests
                 string version = AppUpdateService.CurrentVersion;
                 var badge = RequireElement<TextBlock>(window, "SidebarVersionText");
                 Check(window.Title == $"蓝匣 · Gal 资源工坊  |  {version}" &&
-                    badge.Text == $"{version}  /  正式版", $"标题或侧栏版别有误：{window.Title} / {badge.Text}");
+                    version == expectedVersion && badge.Text == $"{expectedVersion}  /  {expectedChannel}", $"标题或侧栏版别有误：{window.Title} / {badge.Text}");
             }
             finally { window.Close(); }
         });

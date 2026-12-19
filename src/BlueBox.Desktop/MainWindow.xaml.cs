@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 namespace BlueBox.Desktop;
 
-public enum WorkspacePage { Library, Extraction, Results, Composition, Help, Videos, CoExtract, TranslationSettings, Updates }
+public enum WorkspacePage { Library, Extraction, Results, Composition, Help, Videos, CoExtract, TranslationSettings, Updates, TelemetrySettings, CoPermissions }
 
 public partial class MainWindow : Window, INotifyPropertyChanged
 {
@@ -30,6 +30,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private string? _taskResultRoot;
     private GameCandidate? _candidate;
     private ScanResult? _lastScan;
+    private bool _localEngineScanStale;
     private string _lastOutput = "";
     private string _suggestedFolder = "";
     private string _filter = "all";
@@ -46,42 +47,56 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     public MainWindow(bool renderMode = false, string? settingsPath = null, string? rulesPath = null)
     {
         _renderMode = renderMode;
-        _settingsPath = Path.GetFullPath(settingsPath ?? UserSettingsStore.GetDefaultPath(AppContext.BaseDirectory));
+        var blind = BlindRoundPaths.Current;
+        _settingsPath = Path.GetFullPath(settingsPath ?? blind?.Settings ?? UserSettingsStore.GetDefaultPath(AppContext.BaseDirectory));
         _settingsStore = new(_settingsPath);
-        string portableRoot = settingsPath == null
-            ? AppContext.BaseDirectory
-            : Path.GetDirectoryName(Path.GetDirectoryName(_settingsPath)!) ?? Path.GetDirectoryName(_settingsPath)!;
-        _appUpdateRoot = portableRoot;
-        _localCatalog = new(portableRoot);
+        string settingsFolder = Path.GetDirectoryName(_settingsPath)!;
+        string portableRoot = settingsPath == null ? blind?.State ?? AppContext.BaseDirectory
+            : Path.GetFileName(settingsFolder).Equals("Data", StringComparison.OrdinalIgnoreCase)
+                ? Path.GetDirectoryName(settingsFolder) ?? settingsFolder : settingsFolder;
+        _stateRoot = portableRoot;
+        _appUpdateRoot = blind?.Package ?? portableRoot;
+        _telemetryOutbox = new(portableRoot, settingsPath: _settingsPath);
+        _localCatalog = new(_appUpdateRoot);
         _localLlamaManager = new();
         _translationSettingsStore = new(settingsPath == null
-            ? TranslationSettingsStore.GetDefaultPath(AppContext.BaseDirectory)
+            ? TranslationSettingsStore.GetDefaultPath(portableRoot)
             : Path.Combine(Path.GetDirectoryName(_settingsPath)!, "translator-settings.json"));
         _canRegisterCoProject = !renderMode || settingsPath != null;
-        _coRulesPath = Path.GetFullPath(rulesPath ?? Path.Combine(AppContext.BaseDirectory, "Data", OrganizeRules.FileName));
+        _coRulesPath = Path.GetFullPath(rulesPath ?? Path.Combine(portableRoot, "Data", OrganizeRules.FileName));
         InitializeComponent(); DataContext = this;
+        if (_renderMode) CoTaskArea.Visibility = Visibility.Collapsed;
+        ConfigureRecheckMenu();
         TranslationSettingsView.LocalDownloadStatusChanged += LocalDownloadStatusChanged;
         InitializeAuxiliaryTranslation();
         CoExtractRules.Configure(_coRulesPath);
         CoExtractRules.ReorganizeRequested += ReorganizeCoProject;
+        CoLocalEngineLibrary.Configure(_stateRoot);
+        CoToolLibrary.Configure(_stateRoot);
+        CoIssueLibrary.Configure(_stateRoot, () => _settingsStore.Read().TelemetryEndpointUrl);
+        CoIssueLibrary.InventoryChanged += IssueInventoryChanged;
+        CoLocalEngineLibrary.InventoryLoaded += LocalEngineInventoryLoaded;
         try { _settings = _settingsStore.Read(); }
         catch (Exception error) when (IsSettingsError(error)) { }
+        InitializeTelemetry();
         InitializeAppUpdateUi();
-        _settings.OutputBase = UserSettingsStore.ResolveOutputBase(AppContext.BaseDirectory, _settings.OutputBase);
+        _settings.OutputBase = UserSettingsStore.ResolveOutputBase(blind == null ? AppContext.BaseDirectory : portableRoot, _settings.OutputBase);
         RefreshRecentMetadata();
         OutputLabel.Text = _settings.OutputBase;
         AutoComposeBox.IsChecked = _settings.AutoCompose;
         UpdateOutputPlan(); BindCompositionProject();
         RefreshRecent(); Navigate(WorkspacePage.Library);
         HelpText.Text =
-            "① 在“提取资源”选择游戏文件夹。蓝匣会查找子目录中的资源包、主程序和汉化资源。\n\n" +
+            "① 在“提取资源”选择或拖入游戏文件夹、光盘镜像。蓝匣会查找资源包、主程序、汉化资源和光盘音轨。\n\n" +
             "② 在“解包保存位置”选好输出文件夹，核对本次项目路径。展开“识别依据与支持范围”可查看各封包的目录和抽验结果，再点“开始提取并整理”。\n\n" +
             "③ 在资源库打开项目记录，查看分类资源或文案。侧栏“视频”可播放或另存 MP4。有已确认的立绘配方时，蓝匣会随提取生成该游戏的立绘。\n\n" +
-            "旧项目需要补提时，在结果页点击“复查并补提”。此操作需要原游戏目录，输出写回当前项目。逐包结果在“诊断”文件夹的“封包覆盖报告.json”。\n\n" +
+            "旧项目需要补提时，在结果页点击“复查并补提”。此操作需要原游戏目录或光盘镜像，输出写回当前项目。逐包结果在“诊断”文件夹的“封包覆盖报告.json”。\n\n" +
             "吉里吉里 XP3 分别检查目录、载荷和实际导出数，只导出启动脚本时会单独提示。《真爱百合》的已适配 Cx 配置可用于恢复语音、图片、剧本和影片。文案可来自 KAG 或已支持的 PSB v2/v3 场景，帮助和测试文本有各自的筛选项。已导出的对应音频可以试听。只有目录引用时，在“目录已对应的台词”中查看包名和条目名。\n\n" +
             "Softpal 的 GE2/GE3 和部分 PGD3 会生成 PNG。Bruns 可读取已支持的静态文案并标出推定配音。另支持部分 AVG32 PACL、CatSystem2 KIF、YU-RIS YPF、Ren’Py RPA、RPG Maker RGSSAD 和 NScripter 系列归档。打开引擎库可按格式、文件头和作品查询试读线索、实测范围与待验证项。\n\n" +
-            "文案页可导出翻译模板。辅助翻译仅在你配置接口并主动点击翻译时发送选中的原文和所设上下文，结果保存在项目的辅助翻译文件。\n\n" +
-            "遇到未知引擎时可使用“尝试提取 PNG / WAV”，并导出识别报告。AI 共解 Skill 可通过同目录的 bluebox-cli.exe 导出整理规则、将外部暂存资源入库、补全已有项目及回滚补全，并用 --register 将项目加入资源库。";
+            "文案页可导出翻译模板。远程翻译前会确认范围，除原文外还可能发送说话人、命中术语及译名和已译上文。上下文设为零只关闭上文，术语备注默认不发送。辅助译文保存在项目内。\n\n" +
+            "资源库里的项目搬盘后可点“重新定位”。如旧索引仍引用原路径，蓝匣会以只读方式浏览新位置。已有原生项目可通过 bluebox-cli.exe project register <项目目录> 补登记。\n\n" +
+            "自 1.1.3 起，命令行 voice-align <项目目录> 默认只读检查。脚本可明确指定 --mode inspect，匹配时使用 --mode match 和 --rule。MCP 调用须指定模式。\n\n" +
+            "遇到未知引擎时可使用“尝试提取 PNG / WAV”，并导出识别报告。AI 共解 Skill 可通过同目录的 bluebox-cli.exe 导出整理规则、将外部暂存资源入库、补全已有项目及回滚补全，并用 --register 将项目加入资源库。经核验的 AI 提案可在“本机引擎”内查看与确认。\n\n" + AgentWorkspaceBrief.ProposalGuide;
     }
     private void Notify([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
     private void Busy(bool value)
@@ -98,7 +113,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         CancelButton.IsEnabled = value;
         CancelButton.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         if (!value && _closeRequested) Dispatcher.BeginInvoke(new Action(Close));
-        ExtractButton.IsEnabled = !value && _candidate is { CanStart: true } && _plannedOutput.Length > 0;
+        ExtractButton.IsEnabled = CanStartAction && (_localEngineScanStale || _candidate is { CanStart: true } && _plannedOutput.Length > 0);
         ComposerNavButton.IsEnabled = !value && _session != null;
         BindCompositionProject(false);
         SearchBox.IsEnabled = AssetList.IsEnabled = StoryList.IsEnabled = VoiceBox.IsEnabled = TranslationLanguagePicker.IsEnabled = !value;
@@ -116,6 +131,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         bool writable = CanChangeProject && _session is { Document.Imported: false };
         RecheckButton.IsEnabled = writable && _browse?.CanRecheck == true;
+        CgResumeStart.IsEnabled = writable && _cgResumeAvailable;
         ParseTextButton.IsEnabled = writable && ParseTextButton.Visibility == Visibility.Visible;
         ConvertPgdButton.IsEnabled = writable && ConvertPgdButton.Visibility == Visibility.Visible;
         OrganizedFolderButton.IsEnabled = OrganizeAgain.IsEnabled = writable;
@@ -164,7 +180,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         if (page != WorkspacePage.Results) { CancelFiltering(); CancelOpening(); }
         StopAudioCore(); StopVideoPreview(); CurrentPage = page;
-        bool isSettingsPage = page is WorkspacePage.TranslationSettings or WorkspacePage.Help or WorkspacePage.Updates;
+        bool isSettingsPage = page is WorkspacePage.TranslationSettings or WorkspacePage.Help or WorkspacePage.Updates or WorkspacePage.TelemetrySettings or WorkspacePage.CoPermissions;
         if (isSettingsPage) _lastSettingsPage = page;
         LibraryView.Visibility = page == WorkspacePage.Library ? Visibility.Visible : Visibility.Collapsed;
         ExtractionView.Visibility = page == WorkspacePage.Extraction ? Visibility.Visible : Visibility.Collapsed;
@@ -190,6 +206,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ComposerNavButton.Tag = page == WorkspacePage.Composition ? "selected" : "";
         NavHelp.Tag = page == WorkspacePage.Help ? "selected" : "";
         NavUpdate.Tag = page == WorkspacePage.Updates ? "selected" : "";
+        TelemetrySettingsView.Visibility = page == WorkspacePage.TelemetrySettings ? Visibility.Visible : Visibility.Collapsed;
+        NavTelemetrySettings.Tag = page == WorkspacePage.TelemetrySettings ? "selected" : "";
+        CoPermissionsView.Visibility = page == WorkspacePage.CoPermissions ? Visibility.Visible : Visibility.Collapsed;
+        NavCoPermissions.Tag = page == WorkspacePage.CoPermissions ? "selected" : "";
+        if (page == WorkspacePage.CoPermissions) RefreshCoProfileSetting();
+        if (page == WorkspacePage.TelemetrySettings)
+        {
+            CoIssueLibrary.RefreshCounts();
+            _ = TelemetrySettingsView.RefreshAsync();
+        }
         ShowBackgroundLocalDownloadStatus(TranslationSettingsView.LocalDownloadStatus);
         RefreshAuxiliaryTranslation();
     }
@@ -257,6 +283,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         TaskResultTitle.Text = project.Document.Title + " · " + project.Document.Status;
         TaskResultDetail.Text = project.Assets.Count.ToString("N0") + " 个资源 · " +
             ProjectTextService.Summary(project.Document) + "\n保存到：" + project.Root;
+        if (project.Document.LocalEngineMatches is { } matches &&
+            matches.Any(match => match.ResolutionTier == LocalEngineResolution.Mechanical))
+            TaskResultDetail.Text += "\n[本机引擎库] " + LocalEngineNames(matches.Where(match => match.ResolutionTier == LocalEngineResolution.Mechanical));
     }
     private async void ChooseGame(object sender, RoutedEventArgs e)
     {
@@ -264,61 +293,59 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var dialog = new OpenFolderDialog { Title = "选择游戏文件夹，自动检索提取入口" };
         if (dialog.ShowDialog(this) == true) await ScanFolderAsync(dialog.FolderName);
     }
-    private async void FolderDrop(object sender, DragEventArgs e)
+    private async void ChooseDiscImage(object sender, RoutedEventArgs e)
     {
-        if (_busy || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (!CanStartAction) return;
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择光盘镜像",
+            Filter = "光盘镜像|*.iso;*.udf;*.cue;*.mds;*.mdf;*.ccd;*.nrg;*.cdi;*.c2d"
+        };
+        if (dialog.ShowDialog(this) == true) await ScanFolderAsync(dialog.FileName);
+    }
+    private async void SourceDrop(object sender, DragEventArgs e)
+    {
+        if (!CanStartAction || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
         var entries = e.Data.GetData(DataFormats.FileDrop) as string[];
-        if (entries?.Length == 1 && Directory.Exists(entries[0])) { e.Handled = true; await ScanFolderAsync(entries[0]); }
+        if (entries is [string path] && (Directory.Exists(path) || GameScanner.IsDiscImage(path) && File.Exists(path)))
+        {
+            e.Handled = true;
+            await ScanFolderAsync(path);
+        }
     }
     private async void ScanSuggestedParent(object sender, RoutedEventArgs e)
     {
         if (!_busy && Directory.Exists(_suggestedFolder)) await ScanFolderAsync(_suggestedFolder);
     }
+
+    private GameScanner CreateGameScanner() => new(null, null, _stateRoot);
+
     public async Task<ScanResult?> ScanFolderAsync(string folder)
     {
-        if (_busy) return null;
+        if (_busy || _closeRequested) return null;
+        await CoLocalEngineLibrary.WaitForOperationAsync();
+        if (_busy || _closeRequested) return null;
         Busy(true); Home(); HeroPanel.Visibility = FeaturePanel.Visibility = Visibility.Collapsed; ProgressPanel.Visibility = Visibility.Visible;
         DetectionPanel.Visibility = Visibility.Collapsed; _candidate = null; _lastScan = null; _suggestedFolder = "";
+        RefreshUnknownTelemetryBanner();
+        _localEngineScanStale = false;
         RecognitionEvidence.Text = ""; RecognitionExpander.IsExpanded = false; CompositionHint.Text = "";
+        ShowLocalEngineMatches(null);
         ReleaseBrowseSession(); SetTaskResult(null);
         _plannedOutput = ""; UpdateOutputPlan();
         ExtractButton.IsEnabled = false; ScanParentButton.Visibility = Visibility.Collapsed;
+        UpdateScanCoExtractAction(null);
         TaskBar.IsIndeterminate = true; ProgressStage.Text = "自动检索入口"; ProgressDetail.Text = folder;
-        StatusText.Text = "正在检查目录结构与资源格式…";
+        StatusText.Text = GameScanner.IsDiscImage(folder) && File.Exists(folder) ? "正在检查光盘目录与资源格式…" : "正在检查目录结构与资源格式…";
         _taskCancellation = new();
         try
         {
             var progress = new Progress<WorkProgress>(ReportProgress);
-            var result = await Task.Run(() => new GameScanner().Scan(folder, progress, _taskCancellation.Token));
-            _lastScan = result;
-            SourceLabel.Text = result.SelectedFolder;
-            CandidateBox.ItemsSource = result.Candidates; CandidateBox.SelectedIndex = result.Candidates.Count > 0 ? 0 : -1;
-            CandidateBox.Visibility = result.Candidates.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-            DetectedGameTitle.Text = result.Candidates.FirstOrDefault()?.Title ?? "未识别到入口";
-            DetectedGameTitle.Visibility = result.Candidates.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
-            DetectionPanel.Visibility = Visibility.Visible;
-            if (result.Candidates.Count == 0)
-            {
-                var installer = result.FolderKind == "installer";
-                DetectionHeading.Text = installer ? "选中了安装包目录" : "未识别到提取入口";
-                DetectedGameTitle.Text = installer ? "尚未找到已安装的游戏资源" : "当前文件夹没有可识别的资源";
-                CandidateDetail.Text = result.Guidance;
-                EntryLabel.Text = ""; EntryLabel.Visibility = Visibility.Collapsed;
-                ExtractButton.Content = installer ? "安装包暂不支持提取" : "暂无可提取资源";
-                if(result.TrialFolder!=null){
-                    _candidate=result.TrialFolder;DetectionHeading.Text="未确认入口，可尝试提取";
-                    DetectedGameTitle.Text=_candidate.Title;ExtractButton.Content="尝试提取 PNG / WAV  →";
-                    RecognitionEvidence.Text=result.Guidance;UpdateOutputPlan(true);
-                }
-                _suggestedFolder = result.SuggestedFolder;
-                ScanParentButton.Visibility = _suggestedFolder.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            }
-            ProgressStage.Text = "检索完成"; TaskBar.IsIndeterminate = false; TaskBar.Value = 100;
-            ProgressDetail.Text = "清点 " + result.FilesVisited.ToString("N0") + " 个文件，检查文件头 " +
-                result.HeadersChecked.ToString("N0") + " 次，找到 " + result.Candidates.Count + " 组候选。" +
-                (result.Truncated || result.DepthLimited || result.ProbeLimited ? " 达到扫描上限，详见报告。" : "");
-            if (_candidate == null) RecognitionEvidence.Text = string.Join("\n", result.Notes);
-            StatusText.Text = _candidate?.CanTrial == true ? "可尝试提取，结果将记录在诊断报告中" : _candidate is { CanStart: true } ? "已自动识别，核对后即可开始整理"
+            var result = await Task.Run(() => CreateGameScanner().Scan(folder, progress, _taskCancellation.Token));
+            DisplayScanResult(result);
+            StatusText.Text = _candidate != null && new ScanSourceOverview(_candidate).NeedsSourceReview is { } review
+                ? review : _candidate?.ResolutionTier == LocalEngineResolution.Recipe ? "可在 AI 共解中复核并使用本机方案。"
+                : _candidate?.CanTrial == true ? "可尝试提取，结果将记录在诊断报告中" : _candidate is { CanStart: true } ? "已自动识别，核对后即可开始整理"
                 : _candidate?.Confidence == "unknown" ? "已保留疑似入口与识别依据，引擎待分析"
                 : result.Candidates.Count > 0 ? "已识别引擎或格式，此版本尚不支持提取"
                 : result.FolderKind == "installer" ? "选中了安装分发目录，请查找已安装的游戏资源" : "未找到可识别入口";
@@ -326,27 +353,107 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             BindCoProject();
             return result;
         }
-        catch (OperationCanceledException) { StatusText.Text = "检索已取消，可以重新选择文件夹。"; return null; }
+        catch (OperationCanceledException) { StatusText.Text = "检索已取消，可以重新选择游戏文件夹或光盘镜像。"; return null; }
         catch (Exception ex) { ShowError(ex); return null; }
         finally { TaskBar.IsIndeterminate = false; Busy(false); _taskCancellation?.Dispose(); _taskCancellation = null; }
+    }
+
+    private void DisplayScanResult(ScanResult result)
+    {
+        _localEngineScanStale = false;
+        _lastScan = result;
+        CollectScanTelemetry(result);
+        RecognitionExpander.Visibility = Visibility.Visible;
+        SourceLabel.Text = result.SelectedDiscImage ?? result.SelectedFolder;
+        CandidateBox.ItemsSource = result.Candidates;
+        CandidateBox.SelectedIndex = result.Candidates.Count > 0 ? 0 : -1;
+        CandidateBox.Visibility = result.Candidates.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        DetectedGameTitle.Text = result.Candidates.FirstOrDefault()?.Title ?? "未识别到入口";
+        DetectedGameTitle.Visibility = result.Candidates.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
+        DetectionPanel.Visibility = Visibility.Visible;
+        ProgressPanel.Visibility = Visibility.Visible;
+        ProgressStage.Text = "检索完成";
+        TaskBar.IsIndeterminate = false;
+        TaskBar.Value = 100;
+        ProgressDetail.Text = $"清点 {result.FilesVisited:N0} 个文件，检查文件头 {result.HeadersChecked:N0} 次，找到 {result.Candidates.Count} 组候选。" +
+            (result.Truncated || result.DepthLimited || result.ProbeLimited ? " 达到扫描上限，详见报告。" : "");
+        _suggestedFolder = result.SuggestedFolder;
+        ScanParentButton.Visibility = _suggestedFolder.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (result.Candidates.Count > 0)
+        {
+            RefreshUnknownTelemetryBanner();
+            return;
+        }
+
+        _candidate = result.TrialFolder;
+        UpdateScanProposalActions();
+        bool installer = result.FolderKind == "installer";
+        DetectionHeading.Text = installer ? "选中了安装包目录" : result.SelectedDiscImage != null ? "光盘镜像无法读取" : "未识别到提取入口";
+        DetectedGameTitle.Text = result.SelectedDiscImage is { } image ? Path.GetFileName(image) :
+            installer ? "尚未找到已安装的游戏资源" : "当前文件夹没有可识别的资源";
+        CandidateDetail.Text = result.Guidance;
+        EntryLabel.Text = "";
+        EntryLabel.Visibility = Visibility.Collapsed;
+        CompositionHint.Text = "";
+        ExtractButton.Content = installer ? "安装包暂不支持提取" : "暂无可提取资源";
+        RecognitionEvidence.Text = string.Join("\n", result.Notes);
+        ShowLocalEngineMatches(null);
+        UpdateScanCoExtractAction(_candidate);
+        if (_candidate != null)
+        {
+            DetectionHeading.Text = "未确认入口，可尝试提取";
+            DetectedGameTitle.Text = _candidate.Title;
+            UpdateExtractButtonLabel(_candidate);
+            RecognitionEvidence.Text = result.Guidance;
+        }
+        UpdateOutputPlan(true);
+        RefreshUnknownTelemetryBanner();
+    }
+
+    private void InvalidateLocalEngineScan(IReadOnlySet<string> confirmedIds)
+    {
+        if (_localEngineScanStale || _lastScan is not { } scan || !scan.LocalEngineMatches.Any(match => !confirmedIds.Contains(match.Id))) return;
+        _localEngineScanStale = true;
+        UpdateScanProposalActions();
+        RefreshUnknownTelemetryBanner();
+        DetectionHeading.Text = "本机引擎库已更新";
+        CandidateBox.Visibility = Visibility.Collapsed;
+        DetectedGameTitle.Text = ActiveScanTitle(ActiveScanRoot() ?? scan.SelectedFolder);
+        DetectedGameTitle.Visibility = Visibility.Visible;
+        CandidateDetail.Text = "本次扫描命中的本机规则有变动，请重新扫描当前目录。";
+        EntryLabel.Visibility = ScanParentButton.Visibility = RecognitionExpander.Visibility = ProgressPanel.Visibility = Visibility.Collapsed;
+        CompositionHint.Text = RecognitionEvidence.Text = "";
+        ShowLocalEngineMatches(null);
+        UpdateScanCoExtractAction(null);
+        ExtractButton.Content = "重新扫描当前目录  →";
+        UpdateOutputPlan();
+        if (_activeCoTargetKind == CoTargetKind.Scan) BindCoProject();
     }
     private void CandidateChanged(object sender, SelectionChangedEventArgs e)
     {
         _candidate = CandidateBox.SelectedItem as GameCandidate;
-        if (_candidate == null) { ExtractButton.IsEnabled = false; UpdateOutputPlan(); return; }
-        SourceLabel.Text = _candidate.Root;
-        bool incompleteProbe=_candidate.PackageCoverage.Any(p=>!p.Temporary && (!p.DirectoryReadable || p.Sampled>p.Verified || p.RejectedEntries>0 || p.DirectoryIsPartial));
-        DetectionHeading.Text = incompleteProbe && _candidate.CanExtract ? "已识别入口，部分封包待核验" : !_candidate.CanExtract && !_candidate.CanTrial && _candidate.CanStart ? "已找到可复查的资源来源" : _candidate.CanExtract ? "已找到可提取入口" :
+        UpdateScanProposalActions();
+        RefreshUnknownTelemetryBanner();
+        ShowLocalEngineMatches(_candidate);
+        if (_candidate == null) { ExtractButton.IsEnabled = false; UpdateScanCoExtractAction(null); UpdateOutputPlan(); return; }
+        SourceLabel.Text = _lastScan?.SelectedDiscImage ?? _candidate.Root;
+        bool localRecipe = _candidate.ResolutionTier == LocalEngineResolution.Recipe;
+        var inventory = new ScanSourceOverview(_candidate);
+        bool incompleteProbe=inventory.Rows.Any(p=>!p.Temporary && (!p.DirectoryReadable || p.Sampled>p.Verified || p.RejectedEntries>0 || p.DirectoryIsPartial));
+        DetectionHeading.Text = inventory.NeedsSourceReview ?? (localRecipe ? "命中本机引擎库（AI 解码方案）" :
+            incompleteProbe && _candidate.CanExtract ? "已识别入口，部分封包待核验" : !_candidate.CanExtract && !_candidate.CanTrial && _candidate.CanStart ? "已找到可复查的资源来源" : _candidate.CanExtract ? "已找到可提取入口" :
             _candidate.Confidence == "unknown" ? "已定位疑似入口，引擎待确认" :
-            _candidate.Confidence == "confirmed" ? "已识别引擎，提取模块待接入" : "已识别资源格式，暂不支持提取";
-        RecognitionEvidence.Text = RecognitionDescription(_candidate);
-        StatusText.Text = incompleteProbe && _candidate.CanStart ? "已保留封包检查结果，逐项提取后将报告实际覆盖情况" : _candidate.CanExtract ? "已自动识别，核对后即可开始整理" :
-            _candidate.Confidence == "unknown" ? "疑似入口已保留，引擎待分析" : "引擎识别与资源提取分别报告";
+            _candidate.Confidence == "confirmed" ? "已识别引擎，提取模块待接入" : "已识别资源格式，暂不支持提取");
+        RecognitionEvidence.Text = RecognitionDescription(_candidate, inventory.Rows);
+        StatusText.Text = inventory.ProtectedXp3Review ?? (localRecipe ? "可在 AI 共解中复核并使用本机方案。" :
+            incompleteProbe && _candidate.CanStart ? "已保留封包检查结果，逐项提取后将报告实际覆盖情况" : _candidate.CanExtract ? "已自动识别，核对后即可开始整理" :
+            _candidate.Confidence == "unknown" ? "疑似入口已保留，引擎待分析" : "引擎识别与资源提取分别报告");
         EntryLabel.Visibility = Visibility.Visible;
         var sources=new[]{_candidate}.Concat(_candidate.AdditionalEntrances).SelectMany(c=>c.Packages.Concat(c.IndependentSources.Keys)
             .Concat(c.LooseScenarios).Concat(c.LooseVideos)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-        CandidateDetail.Text = _candidate.Detail + "\n" + _candidate.Capability +
-            (sources>1?$"\n本次将合并提取 {sources:N0} 个来源，按入口保留文件和核验结果。":"");
+        CandidateDetail.Text = (inventory.Rows.Count > 0 ? inventory.Description + "\n" : "") +
+            (localRecipe ? _candidate.Engine : _candidate.Detail) + "\n" + _candidate.Capability +
+            (inventory.ProtectedXp3Review == null && sources>1?$"\n本次将合并提取 {sources:N0} 个来源，按入口保留文件和核验结果。":"");
         EntryLabel.Text = _candidate.RecommendedExe.Length > 0
             ? "推荐主程序：" + Path.GetFileName(_candidate.RecommendedExe) + "（仅识别，不运行）"
             : "按资源结构确定入口，不要求运行游戏。";
@@ -355,11 +462,63 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         CompositionHint.Text = !_candidate.CanExtract && !_candidate.CanTrial && _candidate.CanStart ? "将逐包记录实际导出情况，散装来源单独统计。" : _candidate.CanTrial ? "试提取会把找到的资源和检查报告写入本次输出目录。" : !_candidate.CanExtract ? "提取模块接入后，再按该游戏实际格式判断立绘与文案支持。" : _candidate.Engine.StartsWith("Softpal", StringComparison.Ordinal)
             ? "图片：解包后自动转 PNG，并按基底还原 PGD3 差分；原文件同时保留。"
             : "立绘：解包后检查本游戏的图层与已确认配方，可用时自动生成。";
-        UpdateExtractButtonLabel(_candidate);
+        UpdateExtractButtonLabel(_candidate, inventory);
+        UpdateScanCoExtractAction(_candidate, inventory);
         BindCoProject();
     }
-    private void UpdateExtractButtonLabel(GameCandidate candidate)
+
+    private static IEnumerable<LocalEngineMatch> LocalEngineMatchesOf(GameCandidate? candidate) => candidate == null ? []
+        : candidate.LocalEngineMatches.Concat(candidate.AdditionalEntrances.SelectMany(entry => entry.LocalEngineMatches));
+
+    private static string LocalEngineNames(IEnumerable<LocalEngineMatch> matches)
     {
+        var names = matches.Select(AgentWorkspaceBrief.LocalEngineDescription).Distinct(StringComparer.Ordinal).Take(5).ToArray();
+        return names.Length < 5 ? string.Join("、", names) : string.Join("、", names.Take(4)) + " 等";
+    }
+
+    private void ShowLocalEngineMatches(GameCandidate? candidate)
+    {
+        var matches = LocalEngineMatchesOf(candidate).ToArray();
+        var mechanical = matches.Where(match => match.ResolutionTier == LocalEngineResolution.Mechanical).ToArray();
+        var recipes = matches.Where(match => match.ResolutionTier == LocalEngineResolution.Recipe).ToArray();
+        var notices = new List<string>(2);
+        if (mechanical.Length > 0)
+            notices.Add($"[本机引擎库] {LocalEngineNames(mechanical)} · 已试读，可随提取处理对应封包。");
+        if (recipes.Length > 0)
+            notices.Add($"[本机引擎库] {LocalEngineNames(recipes)} · AI 解码方案可在共解简报中查看。");
+        LocalEngineMatchText.Text = string.Join("\n", notices);
+        LocalEngineMatchPanel.Visibility = notices.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CoExtractLocalRecipeButton.Visibility = recipes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void UpdateScanCoExtractAction(GameCandidate? candidate, ScanSourceOverview? inventory = null)
+    {
+        var primary = (Style)FindResource("Primary");
+        if (_localEngineScanStale || candidate == null)
+        {
+            ScanCoExtractButton.Visibility = Visibility.Collapsed;
+            ScanCoExtractButton.ClearValue(StyleProperty);
+            ExtractButton.Style = primary;
+            return;
+        }
+        bool protectedXp3 = (inventory ?? new ScanSourceOverview(candidate)).ProtectedXp3Review != null;
+        bool needsCoExtract = protectedXp3 || !candidate.CanExtract || candidate.ResolutionTier == LocalEngineResolution.Recipe;
+        ScanCoExtractButton.Visibility = needsCoExtract ? Visibility.Visible : Visibility.Collapsed;
+        if (needsCoExtract)
+        {
+            ScanCoExtractButton.Style = primary;
+            ExtractButton.ClearValue(StyleProperty);
+        }
+        else
+        {
+            ScanCoExtractButton.ClearValue(StyleProperty);
+            ExtractButton.Style = primary;
+        }
+    }
+
+    private void UpdateExtractButtonLabel(GameCandidate candidate, ScanSourceOverview? inventory = null)
+    {
+        if (_localEngineScanStale) return;
+        bool protectedXp3 = (inventory ?? new ScanSourceOverview(candidate)).ProtectedXp3Review != null;
         ExtractButton.Content = candidate switch
         {
             { CanTrial: true } when candidate.IndependentSources.Count > 0 => "提取可读资源  →",
@@ -367,6 +526,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             { CanStart: false } => "此格式暂不支持提取",
             { CanExtract: false } => "复查并整理可读资源  →",
             _ when CanResume() => "继续提取并整理  →",
+            _ when protectedXp3 => "仅提取可读部分",
             _ => "开始提取并整理  →"
         };
     }
@@ -374,17 +534,24 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         "available" => "可用", "pending-verification" => "待验证", "partial" => "部分支持", "not-found" => "未发现",
         "unavailable" => "未支持", _ => "待确认"
     };
-    private static string RecognitionDescription(GameCandidate candidate)
+    private static string RecognitionDescription(GameCandidate candidate, IReadOnlyList<PackageCoverage> rows)
     {
         var confidence = candidate.Confidence == "confirmed" ? "多项依据确认" :
-            candidate.Confidence == "probable" ? "格式候选，仍需核对" : "未知引擎，仅定位候选";
-        string protection = PackageCoverage.ProtectionSummary(candidate.PackageCoverage);
+            candidate.Confidence == "probable" ? "格式候选，仍需核对" : candidate.ResolutionTier switch
+            {
+                LocalEngineResolution.Mechanical => "本机读取规则已通过试读",
+                LocalEngineResolution.Recipe => "本机 AI 解码方案已匹配",
+                _ => "未知引擎，仅定位候选"
+            };
+        string protection = PackageCoverage.ProtectionSummary(rows);
         return "识别结论：" + confidence + "\n\n" +
-            string.Join("\n", candidate.Evidence.Select(e => e.Path + "： " + e.Description)) +
-            (candidate.PackageCoverage.Count==0?"":"\n\n封包检查：\n"+string.Join("\n",candidate.PackageCoverage.Take(18).Select(p=>
-                p.Source+" · "+(p.Temporary?"临时文件":!p.DirectoryReadable?"目录未读":p.Format.StartsWith("XP3",StringComparison.Ordinal)?
+            string.Join("\n", candidate.Evidence.Select(e =>
+                (e.Kind is LocalEngineResolution.Mechanical or LocalEngineResolution.Recipe ? "[本机引擎库] " : "") +
+                e.Path + "： " + e.Description)) +
+            (rows.Count==0?"":"\n\n封包检查：\n"+string.Join("\n",rows.Take(18).Select(p=>
+                p.SourceRole=="unknown" || p.Xp3Protection != null || p.NeedsXp3CoExtraction ? CoverageSummary.Detail(p) : p.Source+" · "+(p.Temporary?"临时文件":!p.DirectoryReadable?"目录未读":p.Format.StartsWith("XP3",StringComparison.Ordinal)?
                     $"目录 {p.DirectoryEntries:N0} 项，抽验 {p.Verified}/{p.Sampled}，主体通过 {p.VerifiedContent} 项":$"目录 {p.DirectoryEntries:N0} 项")))+
-                (candidate.PackageCoverage.Count>18?"\n其余来源见导出的识别报告。":""))+
+                (rows.Count>18?"\n其余来源见导出的识别报告。":""))+
             (protection.Length > 0 ? "\n" + protection : "") +
             "\n\n支持范围：\n" + string.Join("\n", candidate.Stages.Select(s => s.Name + " · " + StageLabel(s.State) + " · " + s.Description)) +
             (candidate.Warnings.Count > 0 ? "\n\n需核对：\n" + string.Join("\n", candidate.Warnings) : "") +
@@ -394,14 +561,30 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ? "\n\n资源示例：\n" + string.Join("\n", candidate.ResourceFileExamples) : "";
     public void SaveScanReport(string file)
     {
-        if (_lastScan == null) throw new InvalidOperationException("请先扫描游戏文件夹。");
-        DataJson.Save(file, _lastScan);
+        if (_lastScan == null) throw new InvalidOperationException("请先扫描游戏文件夹或光盘镜像。");
+        if (_localEngineScanStale) throw new InvalidOperationException("本机规则有变动，请重新扫描后保存报告。");
+        SaveManualScanReport(file, _lastScan, BlindRoundPaths.Current);
+    }
+
+    internal static void SaveManualScanReport(string file, ScanResult scan, BlindRoundPaths? round)
+    {
+        string source = string.IsNullOrWhiteSpace(scan.SelectedDiscImage) ? scan.SelectedFolder : scan.SelectedDiscImage;
+        if (string.IsNullOrWhiteSpace(source)) throw new InvalidDataException("请重新扫描以确认游戏来源。");
+        if (round != null)
+        {
+            round.SaveScanReport(source, file, scan);
+            return;
+        }
+        string input = File.Exists(source) ? Path.GetDirectoryName(Path.GetFullPath(source))! : source;
+        string report = AgentCommands.ReportDestination(file, true, null, input);
+        AgentCommands.SaveReport(report, JsonSerializer.SerializeToUtf8Bytes(scan, DataJson.Options));
     }
     private void ExportScanReport(object sender, RoutedEventArgs e)
     {
         if (_lastScan == null || _busy) return;
         var dialog = new SaveFileDialog { Title = "保存引擎与入口识别报告", Filter = "JSON 报告|*.json",
-            FileName = "蓝匣_入口识别报告.json", InitialDirectory = _settings.OutputBase };
+            FileName = "蓝匣_入口识别报告.json", InitialDirectory = BlindRoundPaths.Current is { RoundId: not null } round
+                ? round.Evidence : _settings.OutputBase };
         if (dialog.ShowDialog(this) == true)
         { try { SaveScanReport(dialog.FileName); StatusText.Text = "识别报告已保存：" + dialog.FileName; } catch(Exception ex) { ShowError(ex); } }
     }
@@ -414,7 +597,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (!File.Exists(file)) return false;
             var d = DataJson.Load<ProjectDocument>(file);
             return !d.Imported && d.SourceRoot.Equals(_candidate.Root, StringComparison.OrdinalIgnoreCase) &&
-                (d.Status.StartsWith("已暂停", StringComparison.Ordinal) || d.Status.StartsWith("遇到问题", StringComparison.Ordinal) || d.Status.Contains("可继续",StringComparison.Ordinal) || d.Status=="处理中");
+                string.Equals(d.SelectedDiscImage, _lastScan?.SelectedDiscImage, StringComparison.OrdinalIgnoreCase) &&
+                (d.Status.StartsWith("已暂停", StringComparison.Ordinal) || d.Status.StartsWith("遇到问题", StringComparison.Ordinal) ||
+                 d.Status.Contains("可继续",StringComparison.Ordinal) || d.Status=="处理中" ||
+                 BlueBox.Core.Workflows.ProjectWorkflow.HasPendingStage(_lastOutput, d.ProjectId));
         }
         catch { return false; }
     }
@@ -422,6 +608,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (_busy) throw new InvalidOperationException("任务运行期间不能更改保存位置。");
         folder = Path.GetFullPath(folder);
+        if (BlindRoundPaths.Current is { } round && !round.AllowsProjectFolder(folder))
+        {
+            StatusText.Text = $"本轮盲测项目请保存到 {round.Projects} 或其子目录。";
+            return;
+        }
         if (!Directory.Exists(folder)) throw new DirectoryNotFoundException("保存文件夹不存在。");
         _settings.OutputBase = folder; _lastOutput = ""; UpdateOutputPlan(true);
         if (TryUpdateSettings(() => _settingsStore.SetOutputBase(folder))) RefreshRecent();
@@ -435,6 +626,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void UpdateOutputPlan(bool refresh = false)
     {
         OutputLabel.Text = _settings.OutputBase;
+        if (_localEngineScanStale)
+        {
+            _plannedOutput = "";
+            OutputProjectLabel.Text = "重新扫描后将按当前识别结果生成输出路径。";
+            ExtractButton.IsEnabled = CanStartAction;
+            return;
+        }
         if (_candidate is not { CanStart: true })
         {
             _plannedOutput = ""; OutputProjectLabel.Text = "选定可提取的游戏后，将在这里创建游戏项目子文件夹。"; return;
@@ -451,7 +649,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
     private async void StartExtraction(object sender, RoutedEventArgs e)
     {
-        if (_busy || _candidate is not { CanStart: true }) return;
+        if (!CanStartAction) return;
+        if (_localEngineScanStale && _lastScan is { } stale)
+        {
+            await ScanFolderAsync(stale.SelectedDiscImage ?? stale.SelectedFolder);
+            return;
+        }
+        if (_candidate is not { CanStart: true }) return;
         var game = _candidate;
         UpdateOutputPlan();
         if (_plannedOutput.Length == 0) { StatusText.Text = "请先选择有效的解包保存文件夹。"; return; }
@@ -467,9 +671,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             var progress = new Progress<WorkProgress>(ReportProgress);
-            var session = await ProjectWorkflow.ExtractAsync(game, _lastOutput, _settings.AutoCompose, progress, token);
+            var mode = File.Exists(Path.Combine(_lastOutput, ".bluebox-resume.json"))
+                ? BlueBox.Core.Workflows.ExtractionMode.Resume : BlueBox.Core.Workflows.ExtractionMode.Default;
+            var run = await ExtractWithTelemetryAsync(game, _lastOutput, progress, token, mode, _lastScan);
+            var session = run.Project;
             await RecordTaskResultAsync(session);
-            StatusText.Text = session.Document.Status + " · " + session.Document.OrganizationStatus;
+            StatusText.Text = DescribeRun(run);
         }
         catch (OperationCanceledException)
         {
@@ -498,7 +705,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             var view = await PrepareRefreshAsync(project);
             if (view != null && CurrentPage != WorkspacePage.Library && !_closeRequested) ShowPreparedSession(view, false);
         }
-        Remember(project);
+        if (CoverageSummary.HasOutput(project)) Remember(project);
     }
 
     private async Task RestoreSavedTaskAsync()
@@ -510,21 +717,42 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async void RecheckProject(object sender,RoutedEventArgs e)
     {
         if(!CanChangeProject || !ProjectBrowseView.CanRecheckSource(_session))return;
+        if (sender == RecheckButton)
+        {
+            RecheckButton.ContextMenu.IsOpen = true;
+            return;
+        }
+        var mode = ((sender as MenuItem)?.Tag as string) switch
+        {
+            "retry-failed" => BlueBox.Core.Workflows.ExtractionMode.RetryFailed,
+            "verify" => BlueBox.Core.Workflows.ExtractionMode.SkipExisting,
+            _ => BlueBox.Core.Workflows.ExtractionMode.Resume
+        };
         var previous=_session!;
         Busy(true);_taskCancellation=new();
         var token=_taskCancellation.Token;
         PgdCancelButton.Content="暂停补提";PgdCancelButton.Visibility=Visibility.Visible;
         var progress=new Progress<WorkProgress>(p=>StatusText.Text=p.Stage+" · "+p.Message);
         try{
-            StatusText.Text="正在复查原游戏目录…";
-            var scan=await Task.Run(()=>new GameScanner().Scan(previous.Document.SourceRoot,progress,token),token);
+            string input = previous.Document.SelectedDiscImage ?? previous.Document.SourceRoot;
+            StatusText.Text = previous.Document.SelectedDiscImage == null ? "正在复查原游戏目录…" : "正在复查原光盘镜像…";
+            var scan=await Task.Run(()=>CreateGameScanner().Scan(input,progress,token),token);
             var candidates=scan.Candidates.Concat(scan.TrialFolder==null?[]:new[]{scan.TrialFolder});
             var source=candidates.FirstOrDefault(c=>Path.TrimEndingDirectorySeparator(Path.GetFullPath(c.Root)).Equals(
                 Path.TrimEndingDirectorySeparator(Path.GetFullPath(previous.Document.SourceRoot)),StringComparison.OrdinalIgnoreCase) &&
                 c.Engine.Equals(previous.Document.Engine,StringComparison.OrdinalIgnoreCase) && c.CanStart);
-            if(source==null){StatusText.Text="原游戏目录中未找到本项目对应的可处理入口。";return;}
-            var result=await ProjectWorkflow.ExtractAsync(source,previous.Root,_settings.AutoCompose,progress,token);
-            await Refresh(result);StatusText.Text=result.Document.Status+" · "+result.Document.OrganizationStatus;
+            if(source==null){StatusText.Text="在原始来源中未找到本项目的提取入口。";return;}
+            if (mode == BlueBox.Core.Workflows.ExtractionMode.Resume &&
+                !File.Exists(Path.Combine(previous.Root, ".bluebox-resume.json")))
+            {
+                var issues = await Task.Run(() => ProjectRepository.PreviewResourceRepairs(previous.Root, token), token);
+                if (issues.Count != 0) { StatusText.Text = $"发现 {issues.Count} 项路径或内容差异，请先打开“检查资源路径”。"; return; }
+                if (!CanRestartLegacyProject()) return;
+                mode = BlueBox.Core.Workflows.ExtractionMode.Default;
+            }
+            var run=await ExtractWithTelemetryAsync(source,previous.Root,progress,token,mode,scan);
+            if (run.Execution.Action is not ("needs-resume" or "no-retryable" or "skipped")) await Refresh(run.Project);
+            StatusText.Text=DescribeRun(run);
         }
         catch(OperationCanceledException){
             await RefreshSaved();StatusText.Text="补提已暂停，已有导出可继续使用。";
@@ -537,7 +765,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         async Task Refresh(ProjectSession result){
             await RefreshDisplayedSessionAsync(previous, result, false);
             if(_taskResultRoot==result.Root)SetTaskResult(result);
-            Remember(result);
+            if(CoverageSummary.HasOutput(result)) Remember(result);
         }
         async Task RefreshSaved(){
             try{await Refresh(await Task.Run(()=>ProjectRepository.OpenForBrowse(previous.Root)));}
@@ -626,7 +854,43 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async void OpenRecent(object sender, RoutedEventArgs e)
     {
         if (!_busy && sender is Button { DataContext: RecentProject record } && _settings.Recent.Contains(record))
-            await OpenProjectAsync(record.Root);
+            await OpenProjectAsync(record.Root, record);
+    }
+    private async void RelocateRecent(object sender, RoutedEventArgs e)
+    {
+        if (!CanStartAction || _renderMode || sender is not Button { DataContext: RecentProject record } ||
+            !_settings.Recent.Contains(record)) return;
+        var dialog = new OpenFolderDialog { Title = "选择该蓝匣项目的新位置" };
+        if (dialog.ShowDialog(this) != true) return;
+        string target = dialog.FolderName;
+        using var relocation = new CancellationTokenSource();
+        _taskCancellation = relocation;
+        Busy(true);
+        try
+        {
+            string? confirmedId = record.ProjectId;
+            if (confirmedId == null)
+            {
+                var candidate = await Task.Run(() => ProjectRepository.ReadLibraryHeader(target));
+                if (_closeRequested || MessageBox.Show(this,
+                    $"旧记录「{record.Title}」未保存项目 ID。\n原目录：{record.Root}\n\n新目录：{target}\n" +
+                    $"「{candidate.Title}」 · {candidate.Engine} · {candidate.AssetCount:N0} 个资源 · {candidate.DialogueCount:N0} 行台词\n\n确认是同一项目并更新记录？",
+                    "核对旧项目", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                confirmedId = candidate.ProjectId;
+            }
+            StatusText.Text = "正在核验项目索引和资源路径…";
+            var updated = await Task.Run(() => _settingsStore.Relocate(record, target, confirmedId, relocation.Token),
+                relocation.Token);
+            _settings.Recent = updated.Recent;
+            ForgetPendingRegistration(record.Root);
+            RefreshRecent();
+        }
+        catch (OperationCanceledException) when (relocation.IsCancellationRequested)
+        { StatusText.Text = "已取消重新定位。"; return; }
+        catch (Exception error) { ShowError(error); return; }
+        finally { _taskCancellation = null; Busy(false); }
+        var relocated = _settings.Recent.FirstOrDefault(item => RecentProject.SameRoot(item.Root, target));
+        if (relocated != null) await OpenProjectAsync(target, relocated);
     }
     private void DeleteRecent(object sender, RoutedEventArgs e)
     {
@@ -754,6 +1018,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         OriginalTextPreview.Visibility = Visibility.Collapsed;
         OriginalTextColumn.Width = new GridLength(0);
         PreviewMeta.Text = line.SequenceLabel + " · " + (line.SourceScript.Length > 0 ? line.SourceScript + (line.SourceLine>0?":"+line.SourceLine:" · 偏移 "+line.ScriptOffset) + "\n" : "") + line.Id + (line.VoiceEvidence is {Length:>0} evidence?"\n"+evidence:"");
+        if (line.SourceLayer is "main" or "patch" or "external")
+        {
+            string layer = line.SourceLayer switch { "patch" => "更新补丁", "external" => "外置语言", _ => "主剧本原版" };
+            PreviewMeta.Text += $"\n{layer} · {line.SourceScope} · 偏移 {line.ScriptOffset}";
+            if (line.VoiceName.Length > 0) PreviewMeta.Text += "\n原语音引用　" + line.VoiceName;
+        }
+        if (line.IsMainStoryText && _browse?.Sources is { } sources)
+            PreviewMeta.Text += "\n剧本来源　" + ProjectBrowseView.SourceLabel(sources.Group(line));
         if(line.SpeakerEvidence is {Length:>0} speakerEvidence)PreviewMeta.Text+="\n"+speakerEvidence;
         if(line.DisplayPage is { } page)PreviewMeta.Text+=$"\n整页配音，第 {page.Part}/{page.Parts} 个显示片段　"+string.Join("、",page.Macros.Select(d=>d.Script+" 第 "+d.StartLine+" 行"));
         if(line.VoiceCall is { } call)PreviewMeta.Text+="\n"+call.Operation+"　"+call.Script+(call.ByteOffset is int offset?$" @0x{offset:X}":call.Line is int n?$" 第 {n} 行":"")+"　"+call.Reference;
@@ -856,26 +1128,95 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (!CanExportDialogue(includeAux)) return;
         if (_session is not { Lines.Count: > 0 } displayed) { StatusText.Text = "本项目尚无已解析台词。"; return; }
         bool patch = _visibleFilter == "patch-text";
+        string? sourceLayer = ProjectBrowseView.SelectedLayer(_visibleFilter);
         string? route = RoutePicker.Visibility == Visibility.Visible && RoutePicker.SelectedIndex > 0 ? RoutePicker.SelectedItem as string : null;
         string? language = SelectedTranslationLanguage(_visibleFilter);
-        string? auxLanguage = includeAux ? _auxLanguage : null;
-        var dialog = new SaveFileDialog { Filter = "文本文件|*.txt", FileName = DialogueExportFileName(displayed.Document.Title, language, auxLanguage) };
-        if (dialog.ShowDialog(this) != true) return;
-        await ExportProjectTextAsync(displayed, dialog.FileName, new UTF8Encoding(true), "台词已导出。",
-            project =>
+        var version = SelectedStoryVersion(_visibleFilter);
+        string requested = _auxLanguage;
+        await ExportReviewedTextAsync(displayed, new UTF8Encoding(true), includeAux, async (project, token) =>
+        {
+            AuxiliaryExportReview? review = null;
+            if (includeAux)
             {
-                AuxiliaryTranslationSnapshot? auxSnapshot = null;
-                if (includeAux)
+                try
                 {
-                    try { auxSnapshot = new AuxiliaryTranslationStore(project).Load(); }
-                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { }
+                    review = await Task.Run(() => CheckAuxiliaryExport(project, requested, patch, route, language, sourceLayer, version, token), token);
                 }
-                return DialogueExportRows(project, patch, route, language, auxSnapshot, auxLanguage);
-            }, includeAux);
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (MessageBox.Show(this, "无法读取辅助译文，未写入文件。是否另行导出不含辅助译文的台词？",
+                        "辅助译文读取失败", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                        return null;
+                }
+                token.ThrowIfCancellationRequested();
+                if (review != null)
+                {
+                    if (review.Total == 0) throw new InvalidDataException("当前范围没有可导出的台词，请调整筛选。");
+                    if (review.Hits == 0)
+                    {
+                        if (MessageBox.Show(this, review.Summary + "\n是否导出不含辅助译文的台词？", "所选语言没有匹配译文",
+                            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                            return null;
+                        review = null;
+                    }
+                    else if (MessageBox.Show(this, review.Summary + "\n是否导出当前可用译文？未匹配的行只保留原有内容。",
+                        "核对辅助译文", MessageBoxButton.YesNo, MessageBoxImage.Information,
+                        review.Hits == review.Total && review.Bad == 0 ? MessageBoxResult.Yes : MessageBoxResult.No) != MessageBoxResult.Yes)
+                        return null;
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            string? auxLanguage = review == null ? null : requested;
+            var dialog = new SaveFileDialog { Filter = "文本文件|*.txt",
+                FileName = DialogueExportFileName(displayed.Document.Title, language, auxLanguage, version) };
+            if (dialog.ShowDialog(this) != true) return null;
+            string status = review?.Summary ?? (includeAux ? "未附辅助译文。" : "");
+            return new TextExportPlan(dialog.FileName, "台词已导出。" + status,
+                p => DialogueExportRows(p, patch, route, language, review?.Snapshot, auxLanguage, sourceLayer, version));
+        });
     }
 
-    internal static string DialogueExportFileName(string title, string? language, string? auxiliaryLanguage = null) =>
-        SafeFiles.Slug(title) + "_台词" +
+    internal sealed record AuxiliaryExportReview(string Language, int Total, int Hits, AuxiliaryTranslationSnapshot Snapshot)
+    {
+        internal int Bad => Snapshot.Diagnostics.Count;
+        internal string Summary => $"{EmbeddedMultilingualText.LanguageDisplayName(Language)} · 台词 {Total:N0} 条 · " +
+            $"匹配辅助译文 {Hits:N0} 条 · 译文文件损坏记录 {Bad:N0} 条";
+    }
+
+    internal static AuxiliaryExportReview CheckAuxiliaryExport(ProjectSession project, string requested, bool patch = false,
+        string? route = null, string? language = null, string? sourceLayer = null,
+        StorySelection version = StorySelection.All, CancellationToken token = default)
+    {
+        var snapshot = new AuxiliaryTranslationStore(project).Load();
+        var sources = ExportSources(project, sourceLayer, version);
+        string? selected = patch ? EmbeddedMultilingualText.CanonicalLanguageBucket(language) : null;
+        int total = 0, hits = 0;
+        foreach (var row in ExportSelection(project, patch, route, sourceLayer, version, sources))
+        {
+            token.ThrowIfCancellationRequested();
+            if (selected != null && !ProjectBrowseView.TranslationReadings(row, selected).Any()) continue;
+            total++;
+            if (!row.PatchOnly && snapshot.TryGet(row, requested, out _)) hits++;
+        }
+        return new(requested, total, hits, snapshot);
+    }
+
+    private static IEnumerable<DialogueLine> ExportSelection(ProjectSession project, bool patch, string? route, string? sourceLayer,
+        StorySelection version, StorySources? sources)
+    {
+        var lines = project.Lines.Where(l => patch ? l.HasPatchText && !l.IsSeparateStoryLayer :
+            sourceLayer == null ? l.IsMainStoryText : l.IsSeparateStoryLayer && l.SourceLayer == sourceLayer);
+        if (version != StorySelection.All) lines = lines.Where(l => sources!.Includes(l, version));
+        return route == null ? lines : lines.Where(l => l.StoryRoute == route);
+    }
+
+    private static string VersionSuffix(StorySelection version) =>
+        version == StorySelection.All ? "" : "_" + ProjectBrowseView.SourceLabel(version);
+
+    internal static string DialogueExportFileName(string title, string? language, string? auxiliaryLanguage = null,
+        StorySelection version = StorySelection.All) =>
+        SafeFiles.Slug(title) + "_台词" + VersionSuffix(version) +
         (language == null ? "" : "_" + EmbeddedMultilingualText.LanguageDisplayName(language)) +
         (string.IsNullOrWhiteSpace(auxiliaryLanguage) ? "" : "_附辅助译文_" + EmbeddedMultilingualText.LanguageDisplayName(auxiliaryLanguage)) +
         ".txt";
@@ -884,13 +1225,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         DialogueExportRows(project, patch, route, language, null, null);
 
     internal static IEnumerable<string> DialogueExportRows(ProjectSession project, bool patch, string? route, string? language,
-        AuxiliaryTranslationSnapshot? auxiliary, string? auxiliaryLanguage)
+        AuxiliaryTranslationSnapshot? auxiliary, string? auxiliaryLanguage, string? sourceLayer = null,
+        StorySelection version = StorySelection.All)
     {
         string label = project.Document.Engine == "Ren'Py" ? "译文　" : "汉化　";
         string? selected = patch ? EmbeddedMultilingualText.CanonicalLanguageBucket(language) : null;
-        var exportLines = project.Lines.Where(l => patch ? l.HasPatchText : l.IsStoryText && !l.PatchOnly);
-        if (route != null) exportLines = exportLines.Where(l => l.StoryRoute == route);
-        foreach (var line in exportLines)
+        var sources = ExportSources(project, sourceLayer, version);
+        foreach (var line in ExportSelection(project, patch, route, sourceLayer, version, sources))
         {
             var readings = patch ? ProjectBrowseView.TranslationReadings(line, selected).ToArray() : [];
             if (selected != null && readings.Length == 0) continue;
@@ -900,8 +1241,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             {
                 auxSuffix = $"\n辅助译文 [{EmbeddedMultilingualText.LanguageDisplayName(auxEntry.TargetLanguage)}]　{auxEntry.TranslatedText}";
             }
-            yield return (line.StorySection.Length > 0 ? line.SequenceLabel + "　" : "") + "[" + line.Id + "] " + line.DisplaySpeaker + "：" +
-                (line.OriginalLanguage is { Length: > 0 } originalLanguage ? $" [{originalLanguage}] " : "") + (line.PatchOnly ? "原句待核对" : line.Original) +
+            yield return (sources != null ? "【" + ProjectBrowseView.SourceLabel(sources.Group(line)) + "】" : "") +
+                (line.StorySection.Length > 0 ? line.SequenceLabel + "　" : "") + "[" + line.Id + "] " + line.DisplaySpeaker + "：" +
+                (line.OriginalLanguage is { Length: > 0 } originalLanguage ? $" [{originalLanguage}] " : "") + (line.PatchOnly && sourceLayer == null ? "原句待核对" : line.Original) +
                 (readings.Length > 0 ? "\n" + string.Join("\n", readings.Select(p => (p.Language is { Length: > 0 } locale ? $"译文 [{locale}]　" : label) +
                     line.TranslationSpeakerLabel(p) + "　" + p.Text + " [" + p.Script + "]" + (p.PsbReference is { } pr ? "\n" + pr.Caption : ""))) : "") +
                 auxSuffix +
@@ -915,24 +1257,40 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (_busy) return;
         if (_session is not { Lines.Count: > 0 } displayed) { StatusText.Text = "本项目尚无已解析台词。"; return; }
         string? language = SelectedTranslationLanguage(_visibleFilter);
-        var dialog = new SaveFileDialog { Filter = "JSONL 翻译模板|*.jsonl", FileName = SafeFiles.Slug(displayed.Document.Title) + "_翻译模板.jsonl" };
+        string? sourceLayer = ProjectBrowseView.SelectedLayer(_visibleFilter);
+        var version = SelectedStoryVersion(_visibleFilter);
+        var dialog = new SaveFileDialog { Filter = "JSONL 翻译模板|*.jsonl", FileName = SafeFiles.Slug(displayed.Document.Title) + "_翻译模板" + VersionSuffix(version) + ".jsonl" };
         if (dialog.ShowDialog(this) != true) return;
         await ExportProjectTextAsync(displayed, dialog.FileName, new UTF8Encoding(false), "翻译模板已导出。",
-            project => TranslationTemplateRows(project, language));
+            project => TranslationTemplateRows(project, language, sourceLayer, version));
     }
 
     internal static IEnumerable<string> TranslationTemplateRows(ProjectSession project) =>
         TranslationTemplateRows(project, null);
 
-    internal static IEnumerable<string> TranslationTemplateRows(ProjectSession project, string? language)
+    private static StorySources? ExportSources(ProjectSession project, string? sourceLayer, StorySelection version)
     {
-        string? selected = EmbeddedMultilingualText.CanonicalLanguageBucket(language);
-        return project.Lines.Where(line => line.IsStoryText && !line.PatchOnly)
-            .Select(line => JsonSerializer.Serialize(new TranslationTemplateRow(line, selected), DataJson.LineOptions));
+        var sources = sourceLayer == null ? StorySources.Read(project) : null;
+        if (version != StorySelection.All && sources == null)
+            throw new InvalidDataException("剧本来源发生变化，请重新打开项目后选择版本。");
+        return sources;
     }
 
-    private sealed class TranslationTemplateRow(DialogueLine line, string? language)
+    internal static IEnumerable<string> TranslationTemplateRows(ProjectSession project, string? language, string? sourceLayer = null,
+        StorySelection version = StorySelection.All)
     {
+        var sources = ExportSources(project, sourceLayer, version);
+        string? selected = EmbeddedMultilingualText.CanonicalLanguageBucket(language);
+        return project.Lines.Where(line => sourceLayer == null ? line.IsMainStoryText :
+                line.IsSeparateStoryLayer && line.SourceLayer == sourceLayer)
+            .Where(line => version == StorySelection.All || sources!.Includes(line, version))
+            .Select(line => JsonSerializer.Serialize(new TranslationTemplateRow(line, selected, sources), DataJson.LineOptions));
+    }
+
+    private sealed class TranslationTemplateRow(DialogueLine line, string? language, StorySources? sources)
+    {
+        [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+        public string? StorySource => sources == null ? null : ProjectBrowseView.SourceLabel(sources.Group(line));
         private readonly List<PatchReading>? selectedReadings = language == null ? null : ProjectBrowseView.TranslationReadings(line, language).ToList();
         public string Id => line.Id;
         public string Speaker => line.Speaker;
@@ -960,8 +1318,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             language == null && (line.OriginalLanguage != null || line.SpeakerBindingStatus != null) ? line.PatchReadings : null;
     }
 
-    internal async Task ExportProjectTextAsync(ProjectSession displayed, string destination, Encoding encoding, string completed,
-        Func<ProjectSession, IEnumerable<string>> rows, bool includeAuxiliary = false)
+    private sealed record TextExportPlan(string Destination, string Completed, Func<ProjectSession, IEnumerable<string>> Rows);
+
+    internal Task ExportProjectTextAsync(ProjectSession displayed, string destination, Encoding encoding, string completed,
+        Func<ProjectSession, IEnumerable<string>> rows, bool includeAuxiliary = false) =>
+        ExportReviewedTextAsync(displayed, encoding, includeAuxiliary,
+            (_, _) => Task.FromResult<TextExportPlan?>(new TextExportPlan(destination, completed, rows)));
+
+    private async Task ExportReviewedTextAsync(ProjectSession displayed, Encoding encoding, bool includeAuxiliary,
+        Func<ProjectSession, CancellationToken, Task<TextExportPlan?>> review)
     {
         if (!CanExportDialogue(includeAuxiliary) || !ReferenceEquals(_session, displayed)) return;
         Busy(true);
@@ -974,17 +1339,19 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             var project = await StrictProjectAsync(displayed, token);
+            await Task.Run(() => DialogueOrder.Apply(project, token), token);
+            var plan = await review(project, token);
+            if (plan == null) { StatusText.Text = "已取消导出，原文件未改动。"; return; }
             await Task.Run(() =>
             {
-                string target = ProjectExportDestination.Validate(displayed, destination, token);
-                DialogueOrder.Apply(project, token);
+                string target = ProjectExportDestination.Validate(displayed, plan.Destination, token);
                 string temp = target + "." + Guid.NewGuid().ToString("N") + ".part";
                 try
                 {
                     using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     using (var output = new StreamWriter(file, encoding))
                     {
-                        foreach (var row in rows(project))
+                        foreach (var row in plan.Rows(project))
                         {
                             token.ThrowIfCancellationRequested();
                             output.WriteLine(row);
@@ -994,7 +1361,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 }
                 finally { TemporaryFiles.Delete(temp); }
             }, token);
-            StatusText.Text = completed;
+            StatusText.Text = plan.Completed;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { StatusText.Text = "已取消导出。"; }
         catch (Exception error) { ShowError(error); }
@@ -1192,6 +1559,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return false;
         }
 
+        ForgetPendingRegistration(root);
         if (Matches(_taskResultRoot))
         {
             SetTaskResult(null);
@@ -1216,13 +1584,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         StatusText.Text = "已从资源库删除记录。";
         return true;
     }
-    private void Remember(ProjectSession session)
+    private void Remember(ProjectSession session, bool opened = false)
     {
-        if (!TryUpdateSettings(() => _settingsStore.Register(session))) _settings.RememberProject(session);
+        if (session.Document.HasVerifiedOutput == false && !CoverageSummary.HasOutput(session)) return;
+        if (_renderMode) _settings.RememberProject(session, opened);
+        else if (TryUpdateSettings(() => opened ? _settingsStore.RecordOpened(session, registerIfMissing: true) :
+            _settingsStore.Register(session))) ForgetPendingRegistration(session.Root);
+        else QueuePendingRegistration(session, opened);
         RefreshRecent();
     }
-    private void LibrarySearchChanged(object sender, TextChangedEventArgs e) => RefreshRecent();
-    private void RefreshRecent()
+    private void LibrarySearchChanged(object sender, TextChangedEventArgs e) => FilterRecent(false);
+    private void RefreshRecent() => FilterRecent(true);
+    private void FilterRecent(bool refreshStatus)
     {
         if (RecentItems == null || LibrarySearchBox == null) return;
         foreach (var record in _settings.Recent.Where(r => r.Coverage.Length == 0))
@@ -1230,15 +1603,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             record.RefreshFromDisk();
             if (record.Coverage.Length == 0) record.Coverage = "文案与语音对应：尚未核对";
         }
+        if (refreshStatus)
+            foreach (var record in _settings.Recent) record.RefreshAvailability();
         var query = LibrarySearchBox.Text.Trim();
         var records = _settings.Recent.Where(p => query.Length == 0 ||
             p.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
             p.Subtitle.Contains(query, StringComparison.OrdinalIgnoreCase) ||
             p.Root.Contains(query, StringComparison.OrdinalIgnoreCase) ||
             p.Engine.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (!records.SequenceEqual(RecentItems.Items.Cast<RecentProject>()))
+        if (refreshStatus || !records.SequenceEqual(RecentItems.Items.Cast<RecentProject>()))
             RecentItems.ItemsSource = records;
-        LibraryCountLabel.Text = _settings.Recent.Count.ToString("N0") + " 条项目记录 · 保存在本机";
+        LibraryCountLabel.Text = _settings.Recent.Count.ToString("N0") + " 条项目记录 · " +
+            (_renderMode ? "预览" : _pendingRegistrations.Count == 0 ? "保存在本机" : $"{_pendingRegistrations.Count} 条变更未保存");
         RecentEmpty.Visibility = records.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         RecentEmpty.Text = _settings.Recent.Count == 0 ? "还没有记录。提取完成后会自动加入，也可以添加已有结果。"
             : "没有匹配的项目记录，请换个关键词。";
@@ -1261,11 +1637,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (!_closeRequested)
         {
             _closeRequested = true;
+            ShutdownCoTasks();
             Notify(nameof(CanStartAction));
             RefreshProjectActionAvailability();
             ShowBackgroundLocalDownloadStatus(null);
+            StopTelemetry();
         }
         CancelCoDiagnosis();
+        _cgInspection?.Cancel();
+        Task stopLocalEngines = Task.WhenAll(CoLocalEngineLibrary.StopAsync(), CoToolLibrary.StopAsync());
         CancelAppUpdateOperation();
         TranslationSettingsView.CancelPendingRequests();
         CancelAuxiliaryWork();
@@ -1276,16 +1656,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             e.Cancel = true;
             return;
         }
-        if (TranslationSettingsView.HasActiveLocalOperations)
+        if (TranslationSettingsView.HasActiveLocalOperations || !stopLocalEngines.IsCompleted || !_coShutdown.IsCompleted)
         {
             e.Cancel = true;
-            StatusText.Text = "正在结束本地离线引擎操作，完成后自动关闭。";
+            StatusText.Text = !_coShutdown.IsCompleted ? "正在等待共解任务安全结束，完成后自动关闭。"
+                : !stopLocalEngines.IsCompleted ? "正在结束本机引擎库和工具库操作，完成后自动关闭。"
+                : "正在结束本地离线引擎操作，完成后自动关闭。";
             _taskCancellation?.Cancel();
             _videoSaveCancellation?.Cancel();
             CancelOpening();
             CancelViewPreparation();
             _closingAfterLocalOperations = true;
-            _ = CloseAfterLocalOperationsAsync();
+            _ = CloseAfterLocalOperationsAsync(stopLocalEngines);
             return;
         }
         if (WaitForPortraitBatchOnClose())
@@ -1312,12 +1694,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             StatusText.Text = "正在取消软件更新，完成后自动关闭。";
             return;
         }
+        if (WaitForTelemetryOnClose())
+        {
+            e.Cancel = true;
+            return;
+        }
         ReleaseBrowseSession(); StopVideoPreview();
     }
 
-    private async Task CloseAfterLocalOperationsAsync()
+    private async Task CloseAfterLocalOperationsAsync(Task stopLocalEngines)
     {
-        try { await TranslationSettingsView.CancelAndWaitLocalOperationsAsync(); }
+        try { await Task.WhenAll(TranslationSettingsView.CancelAndWaitLocalOperationsAsync(), stopLocalEngines, _coShutdown); }
         catch (Exception error) { ShowError(error); }
         finally
         {
@@ -1328,6 +1715,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     protected override void OnClosed(EventArgs e)
     {
+        ShutdownCoTasks();
+        CoIssueLibrary.InventoryChanged -= IssueInventoryChanged;
+        CoIssueLibrary.Dispose();
+        CoLocalEngineLibrary.InventoryLoaded -= LocalEngineInventoryLoaded;
+        CoLocalEngineLibrary.TelemetryQueueChanged -= RecipeTelemetryQueueChanged;
+        TelemetrySettingsView.PreferencesSaved -= TelemetryPreferencesSaved;
         TranslationSettingsView.LocalDownloadStatusChanged -= LocalDownloadStatusChanged;
         TranslationSettingsView.UnbindLocalEngine();
         _localLlamaManager.Dispose();
@@ -1376,7 +1769,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 SourceLabel.Text == source && (string?)NavExtraction.Tag == "selected";
         }
         DataJson.Save(Path.Combine(target, "界面验证.json"), new {
-            title = Title, theme = "blue", folderSelectionOnly = true, detectedCandidates,
+            title = Title, theme = "blue", folderSelectionOnly = false, detectedCandidates,
             outputFolderChoiceVisible = OutputPanel.Visibility == Visibility.Visible,
             outputParent = OutputLabel.Text, plannedOutput = _plannedOutput, projectCompositionBound, storyVerified,
             libraryRecordsPageVerified, navigationSeparated, libraryRecordCount = RecentItems.Items.Count,

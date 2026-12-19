@@ -7,6 +7,15 @@ internal sealed class ProjectBrowseView
     internal const string Voiced = "有配音的台词";
     internal const string Indexed = "目录已对应的台词";
     internal const string Candidate = "候选配音的台词";
+    internal const string UpdateText = "更新补丁文案";
+    internal const string ExternalText = "外置语言文案";
+
+    internal static string? SelectedLayer(string mode) => mode switch
+    {
+        "group:" + UpdateText => "patch",
+        "group:" + ExternalText => "external",
+        _ => null
+    };
 
     private sealed class TextList
     {
@@ -43,7 +52,23 @@ internal sealed class ProjectBrowseView
     }
 
     internal sealed record LanguageChoice(string? Bucket, string Name);
-    internal sealed record Filter(string Mode, string Query, string? Speaker, string? Route, bool Suggestions, string? TranslationLanguage = null);
+    internal sealed record StoryChoice(StorySelection Selection, string Name);
+    internal StorySources? Sources { get; }
+    internal StoryChoice[] StoryChoices { get; } = [];
+
+    internal static string SourceLabel(StorySelection selection) => selection switch
+    {
+        StorySelection.Common => "公共（scn）",
+        StorySelection.Adult => "分支（adult）",
+        StorySelection.AllAge => "分支（allage）",
+        StorySelection.WithAdult => "公共 + adult",
+        StorySelection.WithAllAge => "公共 + allage",
+        StorySelection.Unconfirmed => "来源未确认",
+        _ => "所有版本（含重叠）"
+    };
+
+    internal sealed record Filter(string Mode, string Query, string? Speaker, string? Route, bool Suggestions,
+        string? TranslationLanguage = null, StorySelection Version = StorySelection.All);
     internal sealed record FilterResult(List<AssetRecord>? Assets, List<DialogueLine>? Lines);
 
     private static readonly string[] NonStoryCategories = ["界面文案", "测试文案", "制作名单", "脚本资料"];
@@ -63,6 +88,9 @@ internal sealed class ProjectBrowseView
     internal int Audio { get; }
     internal int StoryLines { get; }
     internal int VoicedStoryLines { get; }
+    internal int BoundLines { get; }
+    internal int BoundTracks { get; }
+    internal int DistinctTracks { get; }
     internal int Suggestions { get; }
     internal bool HasPatch { get; }
     internal bool HasMeta => assets.ContainsKey("meta");
@@ -73,6 +101,7 @@ internal sealed class ProjectBrowseView
     internal bool HasOrganizedReport { get; }
     internal bool CanRecheck { get; }
     internal List<AssetRecord> Videos { get; }
+    internal int UnconvertedAsfVideos { get; }
     internal List<AssetRecord> Layers { get; }
     internal List<AssetRecord> AllImageLayers { get; }
     internal List<CompositionOutput> CompositionOutputs { get; }
@@ -105,7 +134,8 @@ internal sealed class ProjectBrowseView
                 portraitPreviews[asset.Id]=null;
             if (asset.DynamicPortraits?.Any(member=>member.Summary?.PreviewAssetId!=null)==true &&
                 !portraitPrimaries.TryAdd(asset.Id,asset))portraitPrimaries[asset.Id]=null;
-            if ((asset.IsImage && !asset.CanPreview) || asset.VideoIssue.Length > 0 || asset.Error.Length > 0)
+            if ((asset.IsImage && !asset.CanPreview) || asset.VideoIssue.Length > 0 || asset.Error.Length > 0 ||
+                asset.ContentVerified == false)
                 Add(assets, "pending", asset);
             if (asset.IsImage) Images++;
             if (asset.IsAudio) Audio++;
@@ -118,13 +148,24 @@ internal sealed class ProjectBrowseView
             if (name != asset.Name) alternateNames[asset] = name;
         }
         Videos = assets.GetValueOrDefault("video") ?? [];
+        UnconvertedAsfVideos = Videos.Count(a => a.ExternalMediaFormat is "wmv" or "asf" && a.VideoMp4.Length == 0);
 
         var labels = new HashSet<string>(StringComparer.Ordinal);
         var rows = new Dictionary<string, List<DialogueLine>>(StringComparer.Ordinal);
         var categories = new HashSet<string>(StringComparer.Ordinal);
+        var tracks = new VoiceBindingTally();
         foreach (var line in project.Lines)
         {
             token.ThrowIfCancellationRequested();
+            tracks.Add(line);
+            if (line.IsSeparateStoryLayer)
+            {
+                string layer = line.SourceLayer == "patch" ? UpdateText : ExternalText;
+                Add(rows, "group:" + layer, line);
+                categories.Add(layer);
+                labels.Add(line.DisplaySpeaker);
+                continue;
+            }
             if (line.HasPatchText) Add(rows, "patch-text", line);
             if (line.PatchSuggestion != null) Suggestions++;
             if (line.IsStoryText)
@@ -147,6 +188,9 @@ internal sealed class ProjectBrowseView
                 if (!line.PatchOnly) categories.Add(category);
             }
         }
+        BoundLines = tracks.Lines;
+        BoundTracks = tracks.Tracks;
+        DistinctTracks = tracks.Distinct;
         IEnumerable<string> routes = project.Document.ScenarioRoutes.Values;
         if (project.Document.Engine is "Unity" or "Ren'Py")
             routes = routes.Concat(project.Lines.Where(line => line.NativeSection is { Length: > 0 } && line.StoryRoute.Length > 0)
@@ -162,11 +206,25 @@ internal sealed class ProjectBrowseView
         TranslationLanguages = [new(null, "全部译文"), .. (text.GetValueOrDefault("patch-text")?.Languages ?? [])
             .OrderBy(EmbeddedMultilingualText.LanguagePriority).Select(bucket => new LanguageChoice(bucket, EmbeddedMultilingualText.LanguageDisplayName(bucket)))];
         StoryLines = rows.GetValueOrDefault("story")?.Count ?? 0;
+        Sources = StorySources.Read(project, token);
+        if (Sources is { } groups)
+        {
+            StoryChoice Choice(StorySelection selection, int count) => new(selection, $"{SourceLabel(selection)} · {count:N0}");
+            StoryChoices = [
+                Choice(StorySelection.All, StoryLines),
+                Choice(StorySelection.WithAdult, groups.Common + groups.Adult),
+                Choice(StorySelection.WithAllAge, groups.Common + groups.AllAge),
+                Choice(StorySelection.Common, groups.Common),
+                Choice(StorySelection.Adult, groups.Adult),
+                Choice(StorySelection.AllAge, groups.AllAge),
+                Choice(StorySelection.Unconfirmed, groups.Unconfirmed)
+            ];
+        }
         VoicedStoryLines = rows.GetValueOrDefault("group:" + Voiced)?.Count(line => !line.PatchOnly) ?? 0;
         HasPatch = rows.ContainsKey("patch-text");
         Speakers = ["全部说话人", .. labels.Order(StringComparer.CurrentCulture)];
         Routes = ["全部路线", .. routeNames];
-        Categories = ["按类别筛选", .. new[] {Voiced, Indexed, Candidate, "界面文案", "测试文案"}.Where(categories.Contains),
+        Categories = ["按类别筛选", .. new[] {UpdateText, ExternalText, Voiced, Indexed, Candidate, "界面文案", "测试文案"}.Where(categories.Contains),
             .. categories.Where(category => category is "制作名单" or "脚本资料"), .. assetCategories.Order()];
         AllImageLayers = ProjectComposition.Layers(project, allImages: true);
         Layers = AllImageLayers.Where(asset => asset.BrowseCategory == "立绘" ||
@@ -181,7 +239,10 @@ internal sealed class ProjectBrowseView
 
     internal static bool CanRecheckSource(ProjectSession? project) => project is { Document.Imported: false } &&
         !CoExtractionProject.HasInstalledCoExtraction(project.Document) &&
-        Path.IsPathFullyQualified(project.Document.SourceRoot) && Directory.Exists(project.Document.SourceRoot);
+        Path.IsPathFullyQualified(project.Document.SourceRoot) && Directory.Exists(project.Document.SourceRoot) &&
+        (project.Document.SelectedDiscImage is not { } image ||
+            Path.IsPathFullyQualified(image) && GameScanner.IsDiscImage(image) && File.Exists(image) &&
+            SafeFiles.Within(image, project.Document.SourceRoot));
 
     private static void Add<TKey, T>(Dictionary<TKey, List<T>> groups, TKey name, T item) where TKey : notnull
     {
@@ -192,10 +253,10 @@ internal sealed class ProjectBrowseView
     internal static bool IsText(string mode) => UsesSpeaker(mode) ||
         mode is "group:界面文案" or "group:测试文案" or "group:制作名单" or "group:脚本资料";
 
-    internal static bool UsesSpeaker(string mode) => mode is "story" or "patch-text" or
+    internal static bool UsesSpeaker(string mode) => UsesRoute(mode) || mode is
         "group:" + Voiced or "group:" + Candidate or "group:" + Indexed;
 
-    internal static bool UsesRoute(string mode) => mode is "story" or "patch-text";
+    internal static bool UsesRoute(string mode) => mode is "story" or "patch-text" || SelectedLayer(mode) != null;
 
     private static string? ReadingBucket(PatchReading reading) => string.IsNullOrWhiteSpace(reading.Text)
         ? null : EmbeddedMultilingualText.CanonicalLanguageBucket(reading.Language);
@@ -217,12 +278,13 @@ internal sealed class ProjectBrowseView
             if (slice == null) return new(null, []);
             string? language = filter.Mode == "patch-text" ? filter.TranslationLanguage : null;
             var source = slice.Get(filter.Speaker, filter.Route, language);
-            if (!hasQuery) return new(null, source);
+            if (!hasQuery && filter.Version == StorySelection.All) return new(null, source);
             var lines = new List<DialogueLine>();
             foreach (var line in source)
             {
                 token.ThrowIfCancellationRequested();
-                if (Has(line.Original) || Has(line.DisplaySpeaker) || Has(line.Speaker) || Has(line.VoiceName) ||
+                if (filter.Version != StorySelection.All && Sources?.Includes(line, filter.Version) != true) continue;
+                if (!hasQuery || Has(line.Original) || Has(line.DisplaySpeaker) || Has(line.Speaker) || Has(line.VoiceName) ||
                     Has(line.SourceScript) || Has(line.VoiceCall?.Script ?? "") || Has(line.ScriptCall?.Label ?? "") ||
                     line.OriginalLanguage != null && (Has(line.StoryRoute) || Has(line.OriginalLanguage)) ||
                     line.IndexedVoiceEntries.Any(Has) || filter.Mode == "patch-text" &&

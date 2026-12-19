@@ -12,6 +12,7 @@ internal sealed record ResourceSlice(string Source, string Name, long Offset, lo
     public int H {get;init;}
     public byte XorKey { get; init; }
     public IReadOnlyList<SourceRegion>? Regions { get; init; }
+    internal Func<Stream>? OpenPayload { get; init; }
     internal string[]? RequiredSourcePaths { get; init; }
     public int? ArchiveIndex { get; init; }
     public string? ArchiveLayout { get; init; }
@@ -29,7 +30,9 @@ internal sealed record ResourceSlice(string Source, string Name, long Offset, lo
 internal static class NativeArchives
 {
     public static IEnumerable<ResourceSlice> Read(GameCandidate game, List<string> warnings, CancellationToken token,
-        Action<string,string,string>? rejectedEntry=null,Action<string,Xp3ProtectionCoverage>? reportXp3Protection=null)
+        Action<string,string,string>? rejectedEntry=null,Action<string,Xp3ProtectionCoverage>? reportXp3Protection=null,
+        Action<string,string>? rejectedArchive=null,Action<string,string,string>? rejectedMissingMember=null,
+        Xp3Archive.MediaAudit? mediaAudit=null)
     {
         if(game.EngineId=="reallive"){
             foreach(var row in RealLiveGame.Read(game,token,rejectedEntry))yield return row;
@@ -48,19 +51,20 @@ internal static class NativeArchives
             if(game.EngineId is "valkyria" or "catalog-archives" or "livemaker" or "fvp" or "kinetic" or "advdx" or "reallive-voice" or "bgi" or "systemnnn" or "kirikiri" or "yuris" or "renpy" or "nscripter" or "rgss" or UnityGame.Id){
                 var entries=game.EngineId switch {
                     "valkyria"=>ValkyriaArchive.Read(path,token,rejectedEntry),
-                    "catalog-archives" or "livemaker" or UnityGame.Id=>CatalogArchives.Read(path,game.PackageReaders[path],token,rejectedEntry,game.Root),
+                    "catalog-archives" or "livemaker" or UnityGame.Id=>CatalogArchives.Read(path,game.PackageReaders[path],token,rejectedEntry,
+                        game.Root,game.DiscCompanions.GetValueOrDefault(path),rejectedMissingMember),
                     "fvp"=>FvpArchive.Read(path,token),
                     "kinetic"=>KineticArchive.Read(path,game.Root,warnings,token,rejectedEntry),
                     "advdx" or "reallive-voice"=>IndexedAudioAndPack.Read(path,game.EngineId=="reallive-voice",token,rejectedEntry,game.PackageReaders.GetValueOrDefault(path)),
                     "bgi"=>BurikoArchive.Read(path,warnings,token),
                     "systemnnn"=>SystemNnn.Read(path,warnings,token,rejectedEntry),
-                    "kirikiri"=>Xp3Archive.Read(path,game.PackageOrigins.GetValueOrDefault(path),warnings,token,rejectedEntry,xp3Profiles,reportXp3Protection),
+                    "kirikiri"=>Xp3Archive.Read(path,game.PackageOrigins.GetValueOrDefault(path),warnings,token,rejectedEntry,xp3Profiles,reportXp3Protection,rejectedArchive,mediaAudit),
                     "rgss"=>RgssArchive.Read(path,warnings,token),
                     "renpy"=>RpaArchive.Read(path,warnings,token),
                     "nscripter"=>NscripterArchive.Read(path,warnings,token,rejectedEntry),
                     _=>YpfArchive.Read(path,warnings,token)
                 };
-                foreach (var entry in ReadChecked(entries, path, warnings, rejectedEntry)) yield return entry;
+                foreach (var entry in ReadChecked(entries, path, warnings, rejectedEntry, rejectedArchive: rejectedArchive)) yield return entry;
                 continue;
             }
             using var stream = File.OpenRead(path);
@@ -82,7 +86,7 @@ internal static class NativeArchives
                 if (CatSystemArchive.IsEncrypted(record))
                 {
                     var entries = CatSystemArchive.ReadEncrypted(path, game.Root, token);
-                    foreach (var entry in ReadChecked(entries, path, warnings, rejectedEntry)) yield return entry;
+                    foreach (var entry in ReadChecked(entries, path, warnings, rejectedEntry, rejectedArchive: rejectedArchive)) yield return entry;
                     continue;
                 }
                 stream.Position = 8;
@@ -119,7 +123,8 @@ internal static class NativeArchives
             {
                 const string issue = "KIF 密钥条目应位于索引首项。";
                 warnings.Add(Path.GetFileName(path) + "：" + issue);
-                rejectedEntry?.Invoke(path, Path.GetFileName(path), issue);
+                if(rejectedArchive!=null)rejectedArchive(path,issue);
+                else rejectedEntry?.Invoke(path, Path.GetFileName(path), issue);
                 continue;
             }
             long[] paclOffsets = kif ? [] : rows.Select(entry => entry.Slice.Offset).Distinct().Order().ToArray();
@@ -156,7 +161,8 @@ internal static class NativeArchives
     }
 
     internal static IEnumerable<ResourceSlice> ReadChecked(IEnumerable<ResourceSlice> entries, string path,
-        List<string> warnings, Action<string, string, string>? rejectedEntry, bool isolateSourceErrors = false)
+        List<string> warnings, Action<string, string, string>? rejectedEntry, bool isolateSourceErrors = false,
+        Action<string,string>? rejectedArchive=null)
     {
         using var iterator = entries.GetEnumerator();
         while (true)
@@ -166,7 +172,8 @@ internal static class NativeArchives
                 isolateSourceErrors && ex is IOException or UnauthorizedAccessException)
             {
                 warnings.Add(Path.GetFileName(path) + "：" + ex.Message);
-                rejectedEntry?.Invoke(path, Path.GetFileName(path), ex.Message);
+                if(rejectedArchive!=null)rejectedArchive(path,ex.Message);
+                else rejectedEntry?.Invoke(path, Path.GetFileName(path), ex.Message);
                 yield break;
             }
             yield return iterator.Current;

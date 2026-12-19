@@ -16,7 +16,11 @@ internal static class OpusAudioProof
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal static string? VerifiedDigest(Stream source, CancellationToken token)
+        => VerifiedDigest(source, token, out _);
+
+    internal static string? VerifiedDigest(Stream source, CancellationToken token, out long? declaredFrames)
     {
+        declaredFrames = null;
         source.Position = 0;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var continued = new MemoryStream();
@@ -112,8 +116,12 @@ internal static class OpusAudioProof
                 }
 
                 if (end)
-                    return continued.Length == 0 && lastGranule - initialGranule > preSkip && source.Position == source.Length
-                        ? Convert.ToHexString(hash.GetHashAndReset()) : null;
+                {
+                    if (continued.Length != 0 || lastGranule - initialGranule <= preSkip || source.Position != source.Length)
+                        return null;
+                    declaredFrames = lastGranule - initialGranule - preSkip;
+                    return Convert.ToHexString(hash.GetHashAndReset());
+                }
             }
             return null;
         }

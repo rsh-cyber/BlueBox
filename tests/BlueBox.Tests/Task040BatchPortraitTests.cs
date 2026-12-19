@@ -4,8 +4,6 @@ using BlueBox.Core;
 
 internal static class Task040BatchPortraitTests
 {
-    private const string AtriProject = @"D:\gal解包\06_测试软件输出\ATRI -My Dear Moments- v1.3_20261203_153110";
-
     internal static void Run(string root, Action<string, Action> test)
     {
         string work = Path.Combine(root, "task040-batch", Guid.NewGuid().ToString("N"));
@@ -40,17 +38,18 @@ internal static class Task040BatchPortraitTests
             Require(colors.Count == 6 && fingerprints.Count == 6, "组合的像素或 PNG 重复。");
         });
 
-        if (!Directory.Exists(AtriProject))
+        if (!AtriPortraitFixture.Available)
         {
-            Console.WriteLine("SKIP TASK-040 ATRI 只读验收目录未挂载");
+            Console.WriteLine("SKIP TASK-040 ATRI 请配置 BLUEBOX_TEST_ATRI_PROJECT 或 BLUEBOX_TEST_ATRI_FGIMAGE。");
             return;
         }
 
         test("TASK-040 ATRI 只读以凜々花 2 套服装 × 3 个表情生成 6 张不同 PNG", () =>
         {
             string output = Path.Combine(work, "atri-output");
-            Require(!SafeFiles.Within(output, AtriProject), "真实样本输出须使用独立临时目录。");
-            var project = ProjectRepository.Open(AtriProject);
+            string fixture = AtriPortraitFixture.ProjectDirectory(root);
+            Require(!SafeFiles.Within(output, fixture), "真实样本输出须使用独立临时目录。");
+            var project = ProjectRepository.Open(fixture);
             var set = KirikiriStandParser.DiscoverInProject(project).Single(item => item.CharacterName == "trir01");
             var info = set.StandInfo ?? throw new InvalidDataException("凜々花缺少服装和表情预设。");
             var dresses = info.Dresses.Take(2).ToArray();

@@ -69,10 +69,11 @@ internal static partial class LegacyPictures
     internal static (byte[] Body,string Ext) TanPng(int w,int h,byte[] indices,byte[] palette,CancellationToken token)=>
         FromPalette(w,h,indices,palette,w,token,false);
 
-    private static (byte[] Body,string Ext) ReadTanStill(byte[] data,CancellationToken token)
+    private static (byte[] Body,string Ext) ReadTanStill(byte[] data,CancellationToken token,bool singleRaster=false)
     {
         using var input=new MemoryStream(data,false);
         var table=ReadTanTable(input,token);
+        if(singleRaster && table.Offsets.Length!=1)throw MultipleRasters();
         long finish=table.Offsets.Length==1?input.Length:table.Offsets[1];
         var body=data.AsSpan((int)table.Offsets[0],(int)(finish-table.Offsets[0]));
         var pixels=ApplyTanFrame(body,table.Width*table.Height,null,token);

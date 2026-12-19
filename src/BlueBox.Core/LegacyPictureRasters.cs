@@ -23,7 +23,7 @@ internal static partial class LegacyPictures
         if(h.StartsWith("g2408"u8) && h[5] is (byte)'a' or (byte)'b')return "G2408A";
         if(h.StartsWith("RMT "u8))return "RMT";
         if(h.StartsWith("PGX\0"u8))return "PGX";
-        if(h.StartsWith("CGKG"u8))return "KG";
+        if(h.StartsWith("GCGK"u8))return "KG";
         if(h.StartsWith("GT\x10"u8))return "GT/ApplePie";
         if(h.StartsWith("LUVLLATIO"u8))return "GR1/LUVL";
         if(h.StartsWith("cgd\0"u8))return "CGD/CARRIERE";

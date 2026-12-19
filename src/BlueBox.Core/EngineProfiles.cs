@@ -34,7 +34,8 @@ internal static class EngineProfiles
             c.Formats=found.GroupBy(f=>f.Format).Select(g=>new ScanFormat{Name=g.Key,Files=g.Count(),Entries=g.Sum(f=>f.Entries)}).ToList();
             c.Packages=found.Where(f=>f.Role=="archive"||f.NativeReadable||f.EngineId=="valkyria").Select(f=>f.File.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             c.EstimatedEntries=found.Sum(f=>f.Entries);
-            foreach(var format in found.GroupBy(f=>f.Format))
+            // A readable sibling must not inherit a protected XP3's description (or vice versa).
+            foreach(var format in found.GroupBy(f=>(f.Format, f.Coverage?.NeedsXp3CoExtraction == true)))
             {
                 var f=format.First();c.Evidence.Add(new(){Kind=f.EmbeddedOffset>0?"embedded-header":"file-header",
                     Path=System.IO.Path.GetRelativePath(scan.Selected,f.File.Path),
@@ -144,6 +145,11 @@ internal static class NativeCapabilityCatalog
             ScanInventory.Same(scan.RootFor(f),c.Root)).ToList();
         var native=findings.Where(f=>f.NativeReadable).ToList();
         foreach(var f in native.Where(f=>f.EngineId is "catalog-archives" or "livemaker" or SiglusGame.Id or UnityGame.Id || f.Format is "NWK" or "OVK" or "PKD/AdvDX"))c.PackageReaders[f.File.Path]=f.ReaderKey??f.Format;
+        foreach (var f in native)
+        {
+            if (f.DiscCompanions is { } companions) c.DiscCompanions[f.File.Path] = companions;
+            if (f.OpticalDisc is { } disc) c.OpticalDiscs.Add(disc);
+        }
         if(c.EngineId is "catalog-archives" or "livemaker" or "valkyria" or "fvp" or "kinetic" or "advdx" or "reallive-voice" or "bgi" or "systemnnn" or "kirikiri" or "softpal" or "catsystem2" or "avg32" or "renpy" or "nscripter" or "rgss" or "yuris" or SiglusGame.Id or UnityGame.Id)
             c.PackageCoverage=PackageCoverage.ForScan(c.Root,findings);
         if(c.EngineId=="kirikiri" && findings.Any(f=>f.Role=="archive" && f.Coverage is {Temporary:false})){
@@ -257,8 +263,9 @@ internal static class NativeCapabilityCatalog
         if(c.LooseVideos.Count>0)c.Capability+="。另有 "+c.LooseVideos.Count+" 个散装视频可尝试导出为 MP4";
         if(c.CanExtract && c.EngineId is "kirikiri" or "renpy" or "nscripter" or "yuris" or "rgss" or "livemaker")c.EstimatedEntries=native.Sum(f=>f.Entries)+c.LooseVideos.Count+c.LooseScenarios.Count;
         if(c.EngineId=="kirikiri" && c.PackageCoverage.Count>0){
-            var detail=PackageCoverage.ScanSummary(c.PackageCoverage);
-            c.Capability=detail.Length>0?detail:"仅发现临时工作包";
+            if(c.PackageCoverage.All(row => row.Temporary)) c.Capability="仅发现临时工作包";
+            else if(c.PackageCoverage.Any(row => row.NeedsXp3CoExtraction))
+                c.Capability=c.CanExtract ? "普通提取仅处理可读内容，受保护封包需走 AI 共解。" : PackageCoverage.ProtectedXp3Hint;
             if(c.LooseScenarios.Count>0)c.Capability+=$"；发现 {c.LooseScenarios.Count} 份外置脚本或场景";
             if(!c.CanExtract && c.CanStart)c.Capability+="；可复查目录、尝试逐项提取并整理可读来源";
             c.EstimatedEntries=native.Sum(f=>f.Entries)+c.LooseScenarios.Count+c.LooseVideos.Count;

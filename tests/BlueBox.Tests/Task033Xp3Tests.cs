@@ -223,9 +223,13 @@ internal static class Task033Xp3Tests
             string formats = Path.Combine(external, "Formats.dat");
             WriteFormats(formats);
             var baseline = Xp3NekoProfile.Profiles.Value;
+            var imported = Xp3CxGarbroProfiles.Read(File.ReadAllBytes(formats), default);
             var catalog = Xp3CxCatalog.Load(external);
-            Check(catalog.Profiles.Length == baseline.Length + 5 && catalog.Diagnostics.Single().Contains("3 条"),
-                "应导入四种单字节 XOR 与一份 NekoWorks 配置，只计入不同参数并拒绝三项无效记录。");
+            int added = baseline.OfType<Xp3ClassicProfile>().Any(p =>
+                p.Kind == Xp3ClassicKind.XorCrypt && p.Parameters.Key == 0x9c) ? 1 : 2;
+            Check(imported.Profiles.Count == 6 && imported.Rejected == 3 && imported.UnknownRows == 1 &&
+                catalog.Profiles.Length == baseline.Length + added && catalog.Diagnostics.Single().Contains("3 条"),
+                "四种单字节 XOR、等效别名和 NekoWorks 应按不同参数合入内置库，并报告三项无效记录。");
 
             (string Name, Func<uint, byte> Mask)[] examples =
             [
@@ -238,12 +242,17 @@ internal static class Task033Xp3Tests
             {
                 Member[] members = Enumerable.Range(0, 3).Select(i =>
                 {
-                    byte[] clear = Bytes(4300 + i * 13, 113 + i);
+                    byte[] clear = PgdPng.Encode(new PgdRaster
+                    {
+                        Width = 32 + i, Height = 43, Bgra = Bytes((32 + i) * 43 * 4, 113 + i * 23)
+                    });
                     byte key = mask(Adler(clear));
-                    return new Member($"mapped/{i}.bin", clear, clear.Select(value => (byte)(value ^ key)).ToArray());
+                    return new Member($"mapped/{i}.png", clear, clear.Select(value => (byte)(value ^ key)).ToArray());
                 }).ToArray();
                 string path = Archive(folder, name, members);
-                string label = catalog.Profiles.Single(p => p.Label.Contains("fixture " + name, StringComparison.Ordinal)).Label;
+                var kind = Xp3ClassicProfile.KindFor(name);
+                string label = catalog.Profiles.OfType<Xp3ClassicProfile>().First(p => p.Kind == kind &&
+                    (kind != Xp3ClassicKind.XorCrypt || p.Parameters.Key == 0x9c)).Label;
                 CheckVotes(path, catalog, 3, 3, 0, label);
                 CheckPayloads(path, catalog, label, members);
             }

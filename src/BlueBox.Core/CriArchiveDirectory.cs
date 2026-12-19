@@ -33,32 +33,35 @@ internal static partial class LegacyArchives
         if(itoc>0)
         {
             var main=CriTable.Read(file,itoc,"ITOC"u8);
-            Check(main.Count==1);
-            long align=header.Number(0,"Align",0);
-            Check(align>=0 && align<=1024*1024);
-            var seen=new HashSet<int>();
-            foreach(string key in new[]{"DataL","DataH"})
+            if(main.Count==1 && (main.HasColumn("DataL") || main.HasColumn("DataH")))
             {
-                var data=main.Data(0,key);
-                if(data.Length==0)continue;
-                var offsets=new CriTable(data);
-                for(int i=0;i<offsets.Count;i++)
+                long align=header.Number(0,"Align",0);
+                Check(align>=0 && align<=1024*1024);
+                var seen=new HashSet<int>();
+                foreach(string key in new[]{"DataL","DataH"})
                 {
-                    int id=checked((int)offsets.Number(i,"ID"));
-                    long size=offsets.Number(i,"FileSize"),raw=offsets.Number(i,"ExtractSize",size);
-                    Check(seen.Add(id));entries.TryGetValue(id,out var old);
-                    entries[id]=new(old?.Name,0,size,raw);
+                    var data=main.Data(0,key);
+                    if(data.Length==0)continue;
+                    var offsets=new CriTable(data);
+                    for(int i=0;i<offsets.Count;i++)
+                    {
+                        int id=checked((int)offsets.Number(i,"ID"));
+                        long size=offsets.Number(i,"FileSize"),raw=offsets.Number(i,"ExtractSize",size);
+                        Check(seen.Add(id));entries.TryGetValue(id,out var old);
+                        entries[id]=new(old?.Name,0,size,raw);
+                    }
+                }
+                long offset=content;
+                foreach(int id in entries.Keys.Order().ToArray())
+                {
+                    var item=entries[id];Check(item.Stored>=0 && item.Stored<=file.Length-offset);
+                    entries[id]=item with {Offset=offset};
+                    long residue=align==0?0:item.Stored%align;
+                    offset=checked(offset+item.Stored+(residue==0?0:align-residue));
                 }
             }
-            long offset=content;
-            foreach(int id in entries.Keys.Order().ToArray())
-            {
-                var item=entries[id];Check(item.Stored>=0 && item.Stored<=file.Length-offset);
-                entries[id]=item with {Offset=offset};
-                long residue=align==0?0:item.Stored%align;
-                offset=checked(offset+item.Stored+(residue==0?0:align-residue));
-            }
         }
+        Check(entries.Count>0);
         foreach(var (id,item) in entries)
         {
             Check(id>=0 && item.Offset>=16 && item.Offset<=file.Length && item.Stored>=0 &&
@@ -78,13 +81,17 @@ internal static partial class LegacyArchives
         return file.Auto(name,item.Offset+16L+packed,item.Stored-16L-packed);
     }
 
-    private static byte[] RestoreCriLayla(byte[] input,CancellationToken token)
+    internal static byte[] RestoreCriLayla(byte[] input,CancellationToken token,int? expected=null,bool standardPrefix=false)
     {
         Check(input.Length>=16 && At(input,"CRILAYLA"u8));
         int tail=checked((int)U32(input.AsSpan(8))),packed=checked((int)U32(input.AsSpan(12)));
         Check(packed<=input.Length-16);
         var prefix=input.AsSpan(16+packed);
         Check(tail<=LegacyCompression.MaxOutput-prefix.Length && (tail==0 || packed>0));
+        if(standardPrefix && prefix.Length!=0x100)
+            throw new InvalidDataException("CRILAYLA 原样前缀必须为 256 字节。");
+        if(expected.HasValue && prefix.Length+tail!=expected.Value)
+            throw new InvalidDataException("CRILAYLA 展开长度与预期不符。");
         var data=new byte[prefix.Length+tail];
         prefix.CopyTo(data);
         var stream=input.AsSpan(16,packed);
@@ -120,6 +127,7 @@ internal static partial class LegacyArchives
         private readonly int rows,strings,blob,end,pitch;
         private readonly Dictionary<string,(int Offset,int Mode,int Type)> columns=new(StringComparer.Ordinal);
         internal int Count {get;}
+        internal bool HasColumn(string field)=>columns.ContainsKey(field);
 
         private int Dword(int pos)=>BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(pos,4));
         private int Word(int pos)=>BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(pos,2));

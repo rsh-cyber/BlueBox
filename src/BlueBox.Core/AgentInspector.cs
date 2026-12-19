@@ -6,16 +6,17 @@ namespace BlueBox.Core;
 internal static class AgentInspector
 {
     private const int MaxHashWithoutRequest = 64 * 1024 * 1024;
-    private const int EntropyBlock = 32 * 1024;
+    internal const int EntropyBlock = 32 * 1024;
+    internal const int PreviewBytes = 64;
 
-    internal static AgentResult Inspect(string path, int maximumFiles, int depth, bool hash,
+    internal static AgentResult Inspect(string path, string portableRoot, int maximumFiles, int depth, bool hash,
         IProgress<WorkProgress>? progress, CancellationToken token)
     {
         if (maximumFiles is < 1 or > 200_000) throw new ArgumentException("--max-files 必须为 1–200000。");
         if (depth is < 0 or > 10) throw new ArgumentException("--depth 必须为 0–10。");
         if (!Directory.Exists(path)) return FileReport(path, hash, token);
         if (hash) throw new ArgumentException("--hash 只适用于单个文件。");
-        var scanner = new GameScanner().ScanDetails(path, progress, token, maximumFiles, depth,
+        var scanner = new GameScanner(null, null, portableRoot).ScanDetails(path, progress, token, maximumFiles, depth,
             maximumEntries: Math.Min(400_000, Math.Max(4_096, maximumFiles * 4)));
         var scan = scanner.Report;
         var entrances = AgentCommands.Entrances(scan);
@@ -44,10 +45,19 @@ internal static class AgentInspector
         input.ReadExactly(header);
         var matches = AgentFormatDb.MatchPublicSignatures(header).ToHashSet(StringComparer.Ordinal);
         if (AgentDecoder.DetectFormat(header, length) is {} detected) matches.Add(detected);
-        var head = header.AsSpan(0, Math.Min(32, header.Length));
-        var entropy = MeasureEntropy(input, token);
+        var head = header.AsSpan(0, Math.Min(PreviewBytes, header.Length));
+        Span<byte> tail = stackalloc byte[head.Length];
+        if (length == header.Length)
+            header.AsSpan(header.Length - tail.Length).CopyTo(tail);
+        else
+        {
+            input.Position = length - tail.Length;
+            input.ReadExactly(tail);
+        }
+        var (entropy, segmentEntropy) = MeasureEntropy(input, header, length, token);
         string? sha256 = forceHash || length <= MaxHashWithoutRequest ? Hash(input, token) : null;
         var warnings = new List<string>();
+        var pe = header.AsSpan().StartsWith("MZ"u8) ? AgentPeInspector.Inspect(input, warnings, token) : null;
         object? protection = null;
         if (header.AsSpan().StartsWith("PSB\0"u8) && header.Length >= 8)
         {
@@ -77,48 +87,77 @@ internal static class AgentInspector
         {
             kind = "file", path, bytes = length, extension = Path.GetExtension(path).ToLowerInvariant(), sha256,
             hashStatus = sha256 == null ? "over-auto-hash-limit" : "verified",
-            headHex = Convert.ToHexString(head), headAscii = string.Create(head.Length, header, (chars, data) =>
-            {
-                for (int i = 0; i < chars.Length; i++) chars[i] = data[i] is >= 32 and <= 126 ? (char)data[i] : '.';
-            }), entropy,
+            headHex = Convert.ToHexString(head), headAscii = PreviewAscii(head),
+            tailHex = Convert.ToHexString(tail), tailAscii = PreviewAscii(tail), entropy, segmentEntropy, pe,
             matches = matches.Order(StringComparer.Ordinal).ToArray(), protection,
         }, warnings.Count > 0 ? 2 : 0, warnings);
     }
 
-    private static object MeasureEntropy(FileStream input, CancellationToken token)
+    internal static string PreviewAscii(ReadOnlySpan<byte> bytes)
     {
-        long length = input.Length;
-        var frequencies = new int[256];
-        byte[] buffer = new byte[EntropyBlock];
-        int sampled = 0;
-        if (length <= 3L * EntropyBlock)
+        var chars = new char[bytes.Length];
+        for (int i = 0; i < bytes.Length; i++)
+            chars[i] = bytes[i] is >= 32 and <= 126 ? (char)bytes[i] : '.';
+        return new string(chars);
+    }
+
+    private static (object Aggregate, object Segments) MeasureEntropy(FileStream input, byte[] header, long length, CancellationToken token)
+    {
+        int sampleBytes = (int)Math.Min(length, EntropyBlock);
+        long tailOffset = length - sampleBytes;
+        byte[] buffer = length > header.Length ? new byte[sampleBytes] : [];
+        var aggregate = new int[256];
+        bool wholeFile = length <= 3L * EntropyBlock;
+        // The existing aggregate counts every byte once for small files, even when the segment windows overlap.
+        if (wholeFile) CountBytes(header, aggregate);
+        var segments = new { head = Sample(0), middle = Sample(tailOffset / 2), tail = Sample(tailOffset) };
+        int sampled = wholeFile ? (int)length : 3 * sampleBytes;
+        return (new { sampleBytes = sampled, bitsPerByte = EntropyBitsPerByte(aggregate, sampled) }, segments);
+
+        object Sample(long offset)
         {
-            for (long offset = 0; offset < length; offset += EntropyBlock)
-                Add(offset, (int)Math.Min(EntropyBlock, length - offset));
+            token.ThrowIfCancellationRequested();
+            ReadOnlySpan<byte> bytes;
+            if (offset <= header.Length - sampleBytes)
+                bytes = header.AsSpan((int)offset, sampleBytes);
+            else
+            {
+                input.Position = offset;
+                input.ReadExactly(buffer);
+                bytes = buffer;
+            }
+            Span<int> frequencies = stackalloc int[256];
+            frequencies.Clear();
+            CountBytes(bytes, frequencies);
+            if (!wholeFile)
+                for (int i = 0; i < frequencies.Length; i++) aggregate[i] += frequencies[i];
+            return new { offset, sampleBytes, bitsPerByte = EntropyBitsPerByte(frequencies, sampleBytes) };
         }
-        else
-        {
-            Add(0, EntropyBlock);
-            Add((length - EntropyBlock) / 2, EntropyBlock);
-            Add(length - EntropyBlock, EntropyBlock);
-        }
+    }
+
+    internal static double MeasureEntropy(ReadOnlySpan<byte> bytes)
+    {
+        Span<int> frequencies = stackalloc int[256];
+        frequencies.Clear();
+        CountBytes(bytes, frequencies);
+        return EntropyBitsPerByte(frequencies, bytes.Length);
+    }
+
+    private static void CountBytes(ReadOnlySpan<byte> bytes, Span<int> frequencies)
+    {
+        foreach (byte value in bytes) frequencies[value]++;
+    }
+
+    private static double EntropyBitsPerByte(ReadOnlySpan<int> frequencies, int sampleBytes)
+    {
         double bits = 0;
         foreach (int count in frequencies)
         {
             if (count == 0) continue;
-            double proportion = (double)count / sampled;
+            double proportion = (double)count / sampleBytes;
             bits -= proportion * Math.Log2(proportion);
         }
-        return new { sampleBytes = sampled, bitsPerByte = Math.Round(bits, 4) };
-
-        void Add(long offset, int bytes)
-        {
-            token.ThrowIfCancellationRequested();
-            input.Position = offset;
-            input.ReadExactly(buffer.AsSpan(0, bytes));
-            for (int i = 0; i < bytes; i++) frequencies[buffer[i]]++;
-            sampled += bytes;
-        }
+        return Math.Round(bits, 4);
     }
 
     private static string Hash(FileStream input, CancellationToken token)

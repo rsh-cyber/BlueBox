@@ -103,7 +103,7 @@ internal static partial class CatalogArchives
         return (SafeName(found.FullName), ReadZipEntry(found, budget, token));
     }
 
-    private static byte[] ReadZipEntry(ZipArchiveEntry entry, int budget, CancellationToken token)
+    internal static byte[] ReadZipEntry(ZipArchiveEntry entry, int budget, CancellationToken token)
     {
         if (entry.IsEncrypted || entry.Length > budget)
             throw new InvalidDataException("ZIP 加密或超出单项内存预算");

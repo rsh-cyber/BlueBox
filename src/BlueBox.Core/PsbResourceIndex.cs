@@ -15,6 +15,9 @@ internal static partial class PsbScenario
     internal static bool HasCompleteNameTrie(byte[] bytes,CancellationToken token) =>
         new Reader(bytes,token).HasCompleteNameTrie();
 
+    internal static PimgContainer ReadPimgIndex(byte[] index, Stream input, int version, CancellationToken token) =>
+        new Reader(index, token).ReadPimg(input, version);
+
     private sealed partial class Reader
     {
         private (Table Offsets,Table Lengths,int Base) resourceChunks,extraChunks;
@@ -46,16 +49,7 @@ internal static partial class PsbScenario
             model=null;
             embeddedTextures=false;
             pose=null;
-            resourceLength=length;
-            int minimum=PsbResources.HeaderLength(version);
-            int[] pointers=Enumerable.Range(3,7).Select(i=>Header(i*4)).ToArray();
-            if(version==4)pointers=[..pointers,Header(44),Header(48),Header(52)];
-            int root=ReadTables(pointers,minimum);
-            if(pointers[5]!=data.Length || pointers[5]>length)
-                throw Bad("资源数据起点与索引边界不符。");
-            resourceChunks=ChunkTables(pointers,3,4,5);
-            if(version==4)extraChunks=ChunkTables(pointers,7,8,9);
-            var fields=Fields(root);
+            var fields=ResourceFields(length,version);
             if(fields.ContainsKey("scenes"))return [];
 
             List<PsbResourceEntry> entries=[];
@@ -84,6 +78,20 @@ internal static partial class PsbScenario
             return entries;
         }
 
+        private Dictionary<string,int> ResourceFields(long length, int version)
+        {
+            resourceLength=length;
+            int minimum=PsbResources.HeaderLength(version);
+            int[] pointers=Enumerable.Range(3,7).Select(i=>Header(i*4)).ToArray();
+            if(version==4)pointers=[..pointers,Header(44),Header(48),Header(52)];
+            int root=ReadTables(pointers,minimum);
+            if(pointers[5]!=data.Length || pointers[5]>length)
+                throw Bad("资源数据起点与索引边界不符。");
+            resourceChunks=ChunkTables(pointers,3,4,5);
+            if(version==4)extraChunks=ChunkTables(pointers,7,8,9);
+            return Fields(root);
+        }
+
         private Dictionary<string,int> Fields(int obj)
         {
             if(data[obj]!=0x21)throw Bad("预期字典对象。");
@@ -110,13 +118,16 @@ internal static partial class PsbScenario
             return (cp,cl,pointers[dataIndex]);
         }
 
-        private (long Offset,int Length)? Chunk(int at)
+        private (long Offset,int Length)? Chunk(int at) => Chunk(at, out _);
+
+        private (long Offset,int Length)? Chunk(int at, out int index)
         {
+            index = -1;
             int tag=data[at];
             bool extra=tag is >=0x22 and <=0x25;
             if(!extra && tag is not (>=0x19 and <=0x1c))return null;
             var table=extra?extraChunks:resourceChunks;
-            int index=Number(at+1,tag-(extra?0x21:0x18),objectEnd);
+            index=Number(at+1,tag-(extra?0x21:0x18),objectEnd);
             long offset=(long)table.Base+At(table.Offsets,index);
             int length=At(table.Lengths,index);
             if(length<=0 || offset>resourceLength || length>resourceLength-offset)

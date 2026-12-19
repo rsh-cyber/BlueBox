@@ -1,5 +1,5 @@
 <Window x:Class="BlueBox.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:BlueBox.Desktop"
-FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResource Ink}" Background="#F3F6FC" Title="蓝匣 · Gal 资源工坊" Width="1320" Height="880" MinWidth="1080" MinHeight="720" WindowStartupLocation="CenterScreen" AllowDrop="True" Drop="FolderDrop" Closing="WindowClosing">
+FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResource Ink}" Background="#F3F6FC" Title="蓝匣 · Gal 资源工坊" Width="1320" Height="880" MinWidth="1080" MinHeight="720" WindowStartupLocation="CenterScreen" AllowDrop="True" Drop="SourceDrop" Closing="WindowClosing">
 <Window.Resources>
 <local:ThumbnailConverter x:Key="Thumb"/><local:FileNameConverter x:Key="FileName"/>
 <local:PatchExcerptConverter x:Key="PatchExcerpt"/>
@@ -69,6 +69,26 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
         </TextBlock>
     </StackPanel>
 </DataTemplate>
+<Style x:Key="ResourceRow" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Margin" Value="0"/>
+    <Setter Property="Height" Value="{DynamicResource ResourceRowHeight}"/>
+    <Setter Property="Template">
+        <Setter.Value>
+            <ControlTemplate TargetType="ListBoxItem">
+                <Border x:Name="Row" Margin="0,1" CornerRadius="9" Background="Transparent"
+                        BorderThickness="1" BorderBrush="Transparent" Padding="10,0">
+                    <ContentPresenter VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#E8F0FF"/></Trigger>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="#B9CFF9"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
 </Window.Resources>
 <Grid x:Name="RootVisual" Background="#F3F6FC"><Grid.ColumnDefinitions><ColumnDefinition Width="194"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
 <Border Background="#10264B">
@@ -85,19 +105,20 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
 </StackPanel>
 <StackPanel Grid.Row="2" Margin="26,20,20,24"><Border Background="#203D64" CornerRadius="7" Padding="9,5" HorizontalAlignment="Left"><TextBlock x:Name="SidebarVersionText" Foreground="#B8D3FC" FontSize="11"/></Border></StackPanel>
 </Grid></Border>
-<Grid Grid.Column="1"><Grid.RowDefinitions><RowDefinition Height="80"/><RowDefinition Height="*"/><RowDefinition Height="40"/></Grid.RowDefinitions>
+<Grid Grid.Column="1"><Grid.RowDefinitions><RowDefinition x:Name="WorkspaceHeaderRow" Height="80"/><RowDefinition Height="*"/><RowDefinition Height="40"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
 <Grid Margin="28,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
 <StackPanel VerticalAlignment="Center"><TextBlock Text="Gal 资源工坊" FontSize="19" FontWeight="SemiBold"/><TextBlock Text="提取素材，顺便整理下" Foreground="{StaticResource Muted}" FontSize="11" Margin="0,4,0,0"/></StackPanel>
 <StackPanel x:Name="HeaderTaskActions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Height="40" Visibility="Collapsed">
+<Button Content="选择光盘镜像…" Click="ChooseDiscImage" IsEnabled="{Binding CanStartAction}" Margin="0,0,10,0"/>
 <Button Content="＋  选择游戏文件夹" Style="{StaticResource Primary}" Click="ChooseGame" IsEnabled="{Binding CanStartAction}"/>
 </StackPanel>
 <StackPanel x:Name="HeaderLibraryActions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Height="40"><Button x:Name="PortraitLibraryButton" Content="打开立绘坐标表…" Click="OpenExternalPortraitTable" IsEnabled="{Binding CanStartAction}" Margin="0,0,10,0"/><Button Content="添加已有结果" Click="OpenExisting" IsEnabled="{Binding CanStartAction}" Margin="0,0,10,0"/><Button Content="提取资源  →" Click="ShowTask" Style="{StaticResource Primary}" IsEnabled="{Binding CanStartAction}"/></StackPanel>
 </Grid></Border>
-<Grid Grid.Row="1" Margin="28,23,28,12">
+<Grid x:Name="WorkspaceArea" Grid.Row="1" Margin="28,23,28,12">
 <ScrollViewer x:Name="ExtractionView" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
 <StackPanel>
-<TextBlock Text="提取资源" FontSize="30" FontWeight="SemiBold"/><TextBlock Text="从一个文件夹开始，自动寻找提取入口。" Style="{StaticResource MutedText}" Margin="0,5,0,20"/>
+<TextBlock Text="提取资源" FontSize="30" FontWeight="SemiBold"/><TextBlock Text="从游戏文件夹或光盘镜像自动寻找提取入口。" Style="{StaticResource MutedText}" Margin="0,5,0,20"/>
 <Border x:Name="OutputPanel" Style="{StaticResource Card}" Margin="0,0,0,17" Padding="18">
 <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
 <StackPanel Margin="0,0,16,0"><TextBlock Text="解包保存位置" FontSize="15" FontWeight="SemiBold"/><TextBox x:Name="OutputLabel" IsReadOnly="True" Margin="0,7,0,0" Padding="8,5" ToolTip="选择父文件夹后，为每个游戏自动创建独立项目"/><TextBlock x:Name="OutputProjectLabel" FontSize="11" Style="{StaticResource MutedText}" Margin="0,7,0,0"/>
@@ -107,7 +128,7 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
 
 <Border x:Name="HeroPanel" CornerRadius="19" Padding="28" MinHeight="196"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#2469ED" Offset="0"/><GradientStop Color="#1747B4" Offset="1"/></LinearGradientBrush></Border.Background>
 <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="210"/></Grid.ColumnDefinitions>
-<StackPanel VerticalAlignment="Center"><TextBlock Text="选择文件夹，其余交给蓝匣。" Foreground="White" FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="检索资源包与子目录，整理媒体，关联原文与原语音。" Foreground="#D5E5FF" TextWrapping="Wrap" Margin="0,11,0,20" LineHeight="22"/><Button Content="选择游戏文件夹  →" Click="ChooseGame" Foreground="#1857CB" Background="White" BorderThickness="0" HorizontalAlignment="Left" FontWeight="SemiBold" IsEnabled="{Binding CanStartAction}"/></StackPanel>
+<StackPanel VerticalAlignment="Center"><TextBlock Text="拖入游戏文件夹或光盘镜像" Foreground="White" FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="检索资源包与子目录，整理媒体，关联原文与原语音。" Foreground="#D5E5FF" TextWrapping="Wrap" Margin="0,11,0,20" LineHeight="22"/><Button Content="选择游戏文件夹  →" Click="ChooseGame" Foreground="#1857CB" Background="White" BorderThickness="0" HorizontalAlignment="Left" FontWeight="SemiBold" IsEnabled="{Binding CanStartAction}"/></StackPanel>
 <Canvas Grid.Column="1" Width="188" Height="132" VerticalAlignment="Center"><Path Fill="#689BFF" Opacity="0.65" Data="M12,29 L70,29 88,44 176,44 176,118 12,118 Z"/><Path Fill="#B5D2FF" Data="M22,40 L76,40 94,54 185,54 165,125 8,125 Z"/><Path Fill="#E6F0FF" Data="M43,21 L144,21 153,93 35,93 Z"/><Path Stroke="#6397F6" StrokeThickness="4" Data="M62,42 L126,42 M62,56 L132,56 M62,70 L111,70"/><Path Fill="#88B4FF" Data="M10,68 L185,68 166,128 9,128 Z"/><TextBlock Text="＋" Foreground="#2B63C9" FontSize="30" Canvas.Left="84" Canvas.Top="79"/></Canvas>
 </Grid></Border>
 <StackPanel x:Name="FeaturePanel" Margin="0,17,0,20">
@@ -124,9 +145,29 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
 <TextBlock x:Name="DetectedGameTitle" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10"/><ComboBox x:Name="CandidateBox" DisplayMemberPath="Title" SelectionChanged="CandidateChanged" Margin="0,0,0,10" IsEnabled="{Binding CanStartAction}"/>
 <TextBlock x:Name="CandidateDetail" TextWrapping="Wrap" FontSize="13" LineHeight="23"/>
 <TextBlock x:Name="EntryLabel" Style="{StaticResource MutedText}" FontSize="11" Margin="0,6,0,13"/>
+<StackPanel x:Name="LocalEngineMatchPanel" Visibility="Collapsed" Margin="0,0,0,12">
+    <TextBlock x:Name="LocalEngineMatchText" Foreground="{StaticResource Accent}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+    <Button x:Name="CoExtractLocalRecipeButton" Content="前往 AI 共解" Click="ShowCoExtract" Visibility="Collapsed"
+            HorizontalAlignment="Left" Margin="0,6,0,0" IsEnabled="{Binding CanStartAction}"/>
+</StackPanel>
+<Border x:Name="UnknownEngineTelemetryBanner" Visibility="Collapsed" Background="#EDF4FF"
+        BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="9" Padding="12" Margin="0,0,0,12"
+        IsEnabled="{Binding CanStartAction}">
+    <StackPanel>
+        <TextBlock Text="帮助识别这个未知引擎" FontWeight="SemiBold"/>
+        <TextBlock Text="可分享脱敏技术线索，帮助蓝匣改进引擎识别。自动反馈默认关闭。"
+                   Style="{StaticResource MutedText}" Margin="0,3,0,8"/>
+        <WrapPanel x:Name="UnknownTelemetryActions">
+            <Button x:Name="EnableAndSendUnknownButton" Content="开启并上报此次线索" Click="EnableAndSendUnknownClick" Padding="10,6" Margin="0,0,6,4"/>
+            <Button x:Name="ManualUnknownFeedbackButton" Content="仅此次手动反馈" Click="ManualUnknownFeedbackClick" Padding="10,6" Margin="0,0,6,4"/>
+            <Button x:Name="OpenTelemetrySettingsButton" Content="去设置查看" Click="ShowTelemetrySettings" Padding="10,6" Margin="0,0,6,4"/>
+            <Button x:Name="DismissUnknownTelemetryButton" Content="不再提示" Click="DismissUnknownTelemetryClick" Padding="10,6" Margin="0,0,0,4"/>
+        </WrapPanel>
+    </StackPanel>
+</Border>
 <Expander x:Name="RecognitionExpander" Header="识别依据与支持范围" Margin="0,0,0,12"><StackPanel><ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="RecognitionEvidence" Style="{StaticResource MutedText}" FontSize="11" LineHeight="21"/></ScrollViewer><Button Content="保存识别报告" Click="ExportScanReport" HorizontalAlignment="Left" Margin="0,10,0,0" IsEnabled="{Binding CanStartAction}"/></StackPanel></Expander>
 <Button x:Name="ScanParentButton" Content="扫描上一级文件夹" Click="ScanSuggestedParent" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,0,0,13" IsEnabled="{Binding CanStartAction}"/>
-<TextBlock x:Name="CompositionHint" Style="{StaticResource MutedText}" FontSize="11" Margin="0,0,0,12"/><Button x:Name="ExtractButton" Content="开始提取并整理  →" Style="{StaticResource Primary}" Click="StartExtraction" IsEnabled="False" HorizontalAlignment="Right"/>
+<TextBlock x:Name="CompositionHint" Style="{StaticResource MutedText}" FontSize="11" Margin="0,0,0,12"/><WrapPanel x:Name="ScanActionButtons" HorizontalAlignment="Right"><Button x:Name="ScanLocalEngineButton" Content="前往本机引擎" Click="ShowLocalEngineLibrary" Visibility="Collapsed" ToolTip="查看官方库未命中目标的本机读取方案" Margin="8,0,0,4" IsEnabled="{Binding CanStartAction}"/><Button x:Name="ScanIssueButton" Content="问题反馈" Tag="scan" Click="OpenIssues" ToolTip="反馈官方识别器已有支持但处理异常的目标或软件故障" Margin="8,0,0,4" IsEnabled="{Binding CanStartAction}"/><Button x:Name="ExtractButton" Content="开始提取并整理  →" Style="{StaticResource Primary}" Click="StartExtraction" IsEnabled="False" Margin="8,0,0,4"/><Button x:Name="ScanCoExtractButton" Content="前往 AI 共解  →" Click="ShowCoExtract" Visibility="Collapsed" ToolTip="跳转到「AI 共解工作台」继续分析或使用加密沙箱解密" Margin="8,0,0,4" IsEnabled="{Binding CanStartAction}"/></WrapPanel>
 </StackPanel></Border>
 <Border x:Name="TaskResultPanel" Style="{StaticResource Card}" Visibility="Collapsed" Margin="0,0,0,20">
 <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -151,7 +192,7 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
 <Button x:Name="OpenRecentRecordButton" Style="{StaticResource LibraryRecordOpen}" Click="OpenRecent" Tag="{Binding Root}" AutomationProperties.Name="{Binding Title, StringFormat='打开项目 {0}'}" ToolTip="{Binding Root}" IsEnabled="{Binding CanStartAction, RelativeSource={RelativeSource AncestorType=Window}}">
 <StackPanel>
 <Grid><Border Background="#EAF1FF" CornerRadius="10" Width="46" Height="42" HorizontalAlignment="Left"><TextBlock Text="▦" FontSize="26" Foreground="#3571DD" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-<TextBlock Text="{Binding RecordStatus}" Foreground="#3571DD" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center" MaxWidth="210" TextTrimming="CharacterEllipsis"/></Grid>
+<TextBlock Text="{Binding LibraryStatus}" Foreground="#3571DD" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center" MaxWidth="210" TextTrimming="CharacterEllipsis"/></Grid>
 <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="16" Margin="0,16,0,9" TextWrapping="Wrap" MaxHeight="48"/>
 <Border Background="#EBF2FF" CornerRadius="5" Padding="7,3" HorizontalAlignment="Left" Margin="0,0,0,6">
 <Border.Style><Style TargetType="Border"><Style.Triggers>
@@ -164,28 +205,175 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
 <Border Background="#F4F7FD" CornerRadius="7" Padding="9" Margin="0,12,0,0"><TextBlock Text="{Binding Root}" Foreground="{StaticResource Muted}" FontSize="10" TextTrimming="CharacterEllipsis"/></Border>
 </StackPanel></Button>
 <Grid Grid.Row="1" Margin="16,0,16,10">
-<Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-<TextBlock Text="{Binding RecordTime}" Foreground="{StaticResource Muted}" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0"/>
-<Button x:Name="DeleteRecentRecordButton" Grid.Column="1" Content="删除记录" Style="{StaticResource LibraryRecordDelete}" Click="DeleteRecent" AutomationProperties.Name="{Binding Title, StringFormat='删除记录 {0}'}" IsEnabled="{Binding CanStartAction, RelativeSource={RelativeSource AncestorType=Window}}"/>
+<Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+<TextBlock Text="{Binding RecordTime}" ToolTip="{Binding RecordTime}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0"/>
+<Button x:Name="RelocateRecentRecordButton" Grid.Column="1" Content="重新定位" Click="RelocateRecent" Padding="8,4" FontSize="11" Margin="0,0,4,0" AutomationProperties.Name="{Binding Title, StringFormat='重新定位 {0}'}" IsEnabled="{Binding CanStartAction, RelativeSource={RelativeSource AncestorType=Window}}"/>
+<Button x:Name="DeleteRecentRecordButton" Grid.Column="2" Content="删除记录" Style="{StaticResource LibraryRecordDelete}" Click="DeleteRecent" AutomationProperties.Name="{Binding Title, StringFormat='删除记录 {0}'}" IsEnabled="{Binding CanStartAction, RelativeSource={RelativeSource AncestorType=Window}}"/>
 </Grid>
 </Grid></Border>
 </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
 <TextBlock x:Name="RecentEmpty" Text="还没有记录。提取完成后会自动加入，也可以添加已有结果。" Style="{StaticResource MutedText}" FontSize="15" Margin="0,35,0,0" HorizontalAlignment="Center"/>
 </StackPanel></ScrollViewer>
-<Grid x:Name="ResultsView" Visibility="Collapsed"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-<Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock x:Name="ProjectTitle" FontSize="25" FontWeight="SemiBold"/><TextBlock x:Name="ProjectSubtitle" Style="{StaticResource MutedText}" Margin="0,5,0,0"/><WrapPanel Margin="0,5,0,0"><Button x:Name="ResultsCoExtract" Content="AI 共解" Click="ShowCoExtractFromResults" IsEnabled="{Binding CanStartAction}" Padding="8,3"/><TextBlock x:Name="ResultsCoSource" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap"/></WrapPanel><Button x:Name="RecheckButton" Content="复查并补提" Click="RecheckProject" Visibility="Collapsed" HorizontalAlignment="Left" Padding="10,4" Margin="0,6,0,0"/><TextBlock x:Name="CoverageLabel" Style="{StaticResource MutedText}" FontSize="11" Margin="0,7,14,0"/></StackPanel><StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top"><Button x:Name="ParseTextButton" Content="解析文案与配音" Click="ParseCurrentText" IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="ConvertPgdButton" Content="PGD 转 PNG" Click="ConvertCurrentPgd" IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="PgdCancelButton" Content="暂停转换" Click="CancelTask" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="OrganizedFolderButton" Content="整理到分类文件夹" Click="BrowseOrganized" Margin="0,0,8,0"/><Button Content="返回资源库" Click="ShowLibrary" Margin="0,0,8,0" IsEnabled="{Binding CanStartAction}"/><Button Content="打开结果目录" Click="OpenProjectFolder"/></StackPanel></Grid>
-<UniformGrid Grid.Row="1" Columns="3" Margin="0,12,0,12"><Border Style="{StaticResource Card}" Margin="0,0,10,0" Padding="12,10"><StackPanel><TextBlock Text="图像资源" Foreground="{StaticResource Muted}" FontSize="11"/><TextBlock x:Name="ImageStat" FontSize="22" FontWeight="SemiBold" Margin="0,2,0,0"/></StackPanel></Border><Border Style="{StaticResource Card}" Margin="0,0,10,0" Padding="12,10"><StackPanel><TextBlock Text="音频资源" Foreground="{StaticResource Muted}" FontSize="11"/><WrapPanel><TextBlock x:Name="AudioStat" FontSize="22" FontWeight="SemiBold" Margin="0,2,0,0"/><Button x:Name="SceneAudioButton" Content="定位场景音频索引" Click="RevealSceneAudio" Visibility="Collapsed" Padding="7,3" Margin="10,2,0,0" VerticalAlignment="Center"/></WrapPanel></StackPanel></Border><Border Style="{StaticResource Card}" Padding="12,10"><StackPanel><TextBlock Text="剧情文案 / 已关联语音" Foreground="{StaticResource Muted}" FontSize="11"/><TextBlock x:Name="TextStat" FontSize="19" FontWeight="SemiBold" Margin="0,4,0,0"/></StackPanel></Border></UniformGrid>
-<Grid Grid.Row="2" Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="220"/></Grid.ColumnDefinitions><WrapPanel Orientation="Horizontal"><Button Content="全部" Tag="all" Click="FilterClick" Margin="0,0,5,0"/><Button Content="图片" Tag="image" Click="FilterClick" Margin="0,0,5,0"/><Button Content="音频" Tag="audio" Click="FilterClick" Margin="0,0,5,0"/><Button x:Name="StoryFilterButton" Content="文案" Tag="story" Click="FilterClick" Margin="0,0,5,0"/><Button x:Name="PatchFilterButton" Content="汉化版文本" Tag="patch-text" Click="FilterClick" Visibility="Collapsed" Margin="0,0,5,0"/><Button x:Name="MetaFilterButton" Content="Meta" Tag="meta" Click="FilterClick" Visibility="Collapsed" Margin="0,0,5,0"/><Button x:Name="DynamicPortraitFilterButton" Content="动态立绘" Tag="group:动态立绘模型" Click="FilterClick" Visibility="Collapsed" Margin="0,0,5,0"/><Button Content="待支持" Tag="pending" Click="FilterClick"/><ComboBox x:Name="CategoryPicker" Width="124" ToolTip="按资源类别筛选" AutomationProperties.Name="资源类别" Margin="6,0,0,0" SelectionChanged="CategorySelected"/><Button x:Name="AuxBatchButton" Content="批量翻译" Click="ToggleAuxiliaryBatch" Visibility="Collapsed" Margin="8,0,5,0"/><Button x:Name="ResultsTranslationSettingsButton" Content="翻译设置" Click="ShowTranslationSettings" Visibility="Collapsed" Margin="0,0,5,0"/></WrapPanel><TextBox x:Name="SearchBox" Grid.Column="1" TextChanged="SearchChanged" ToolTip="搜索文件名、类别、角色或原文" AutomationProperties.Name="搜索资源" Padding="10,8"/></Grid>
+<Grid x:Name="ResultsView" Visibility="Collapsed" SizeChanged="ResizeResultSummary">
+<Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*"/>
+</Grid.RowDefinitions>
+<StackPanel>
+    <StackPanel x:Name="ResultsHeading" SizeChanged="ResizeResultSummary">
+        <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="ProjectTitle" FontSize="23" FontWeight="SemiBold" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top"><Button x:Name="ParseTextButton" Content="解析文案与配音" Click="ParseCurrentText" IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="ConvertPgdButton" Content="PGD 转 PNG" Click="ConvertCurrentPgd" IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="PgdCancelButton" Content="暂停转换" Click="CancelTask" Visibility="Collapsed" Margin="0,0,8,0"/><Button x:Name="OrganizedFolderButton" Content="整理到分类文件夹" Click="BrowseOrganized" Margin="0,0,8,0"/><Button Content="返回资源库" Click="ShowLibrary" Margin="0,0,8,0" IsEnabled="{Binding CanStartAction}"/><Button Content="打开结果目录" Click="OpenProjectFolder"/></StackPanel>
+        </Grid>
+        <DockPanel Margin="0,4,0,3">
+            <ToggleButton x:Name="PackageDetailsToggle" DockPanel.Dock="Right" Visibility="Collapsed"
+                          Cursor="Hand" Margin="8,0,0,0" Foreground="#365D90" AutomationProperties.Name="逐包明细"
+                          Checked="PackageDetailsChanged" Unchecked="PackageDetailsChanged">
+                <ToggleButton.Template>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Surface" Background="Transparent" CornerRadius="12" Padding="8,3">
+                            <StackPanel Orientation="Horizontal">
+                                <ContentPresenter VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                <Grid Width="18" Height="18">
+                                    <Ellipse x:Name="Disc" Fill="#D9E6F8"/>
+                                    <Path x:Name="Arrow" Data="M5,7 L9,11 L13,7" Stroke="#284C7F" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Arrow" Property="Data" Value="M5,11 L9,7 L13,11"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#E4EDFC"/>
+                                <Setter TargetName="Disc" Property="Fill" Value="#C0D5F6"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#DCE9FF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </ToggleButton.Template>
+            </ToggleButton>
+            <Button x:Name="ResultsCoExtract" Content="AI 共解" Click="ShowCoExtractFromResults" IsEnabled="{Binding CanStartAction}" Padding="8,3"/><Button x:Name="ResultsLocalEngineButton" Content="本机引擎" Click="ShowLocalEngineLibrary" Visibility="Collapsed" ToolTip="核对本机读取方案，处理官方库未命中的陌生目标" Padding="8,3" Margin="8,0,0,0" IsEnabled="{Binding CanStartAction}"/><Button x:Name="ResultsIssueButton" Content="问题反馈" Tag="extract" Click="OpenIssues" ToolTip="反馈官方识别器处理异常或软件故障" Padding="8,3" Margin="8,0,0,0" IsEnabled="{Binding CanStartAction}"/><Button x:Name="RecheckButton" Content="复查并补提" Click="RecheckProject" Visibility="Collapsed" HorizontalAlignment="Left" Padding="10,4" Margin="8,0,0,0"/>
+            <TextBlock x:Name="ResultsCoSource" Style="{StaticResource MutedText}" VerticalAlignment="Center"
+                       Margin="8,0,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+        </DockPanel>
+        <Border x:Name="CgResumeBanner" Visibility="Collapsed" IsVisibleChanged="CgResumeVisibilityChanged" Background="#E6EFFF" CornerRadius="8"
+                Padding="10,4" Margin="0,1,0,4" AutomationProperties.Name="项目内 CG 续合">
+            <DockPanel>
+                <StackPanel x:Name="CgResumeOptions" DockPanel.Dock="Right" Orientation="Horizontal">
+                    <TextBlock Text="标签前缀（选填）" FontSize="11" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                    <TextBox x:Name="CgResumeTag" Width="92" MaxLength="128" Margin="4,0,8,0" Padding="5,3"
+                             VerticalContentAlignment="Center" AutomationProperties.Name="只合成此标签前缀，留空合成全部"
+                             ToolTip="只合成标签以所填内容开头的 CG，例如 ev111m。留空按序续合全部。"/>
+                    <Button x:Name="CgResumeStart" Style="{StaticResource Primary}" Content="继续合成剩余 CG"
+                            Click="StartCgResume" Padding="10,4" IsEnabled="False"
+                            ToolTip="使用项目内已核验的原件逐批合成，无需再次启动游戏组件。"/>
+                </StackPanel>
+                <Button x:Name="CgResumePause" DockPanel.Dock="Right" Content="暂停合成" Click="PauseCgResume"
+                        Padding="10,4" Margin="8,0,0,0" Visibility="Collapsed" ToolTip="取消当前批次，保留已写入项目的完整批次，下次可以接着合成。"/>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="CgResumeSummary" Foreground="#1C4886" FontSize="12" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/>
+                    <ProgressBar x:Name="CgResumeBar" Visibility="Collapsed" Height="5" Margin="0,4,0,0"
+                                 AutomationProperties.Name="CG 本批合成进度"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </StackPanel>
+    <ScrollViewer x:Name="CoverageScroll" MaxHeight="140" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled" CanContentScroll="False"
+                  AutomationProperties.Name="解包说明" PanningMode="VerticalOnly">
+        <StackPanel Margin="0,1,10,2">
+            <TextBlock x:Name="ProjectSubtitle" Style="{StaticResource MutedText}" FontSize="12" LineHeight="18"/>
+            <TextBlock x:Name="CoverageLabel" Style="{StaticResource MutedText}" FontSize="11" LineHeight="18" Margin="0,3,0,0"/>
+            <Border x:Name="PackageDetailsPane" Visibility="Collapsed" Margin="2,5,0,2" Padding="10,0,0,0"
+                    BorderBrush="#BBCFEF" BorderThickness="2,0,0,0">
+                <TextBlock x:Name="PackageDetails" Style="{StaticResource MutedText}" FontSize="11" LineHeight="20"/>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</StackPanel>
+<UniformGrid Grid.Row="1" x:Name="ResultStats" SizeChanged="ResizeResultSummary" Columns="3" Margin="0,5,0,5">
+    <Border Style="{StaticResource Card}" Margin="0,0,10,0" Padding="10,4">
+        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left"><StackPanel Orientation="Horizontal">
+            <TextBlock Margin="0,0,10,0" VerticalAlignment="Center" Text="图像资源" Foreground="{StaticResource Muted}" FontSize="11"/>
+            <TextBlock x:Name="ImageStat" FontSize="20" FontWeight="SemiBold" Margin="0,2,0,0"/>
+        </StackPanel></Viewbox>
+    </Border>
+    <Border Style="{StaticResource Card}" Margin="0,0,10,0" Padding="10,4">
+        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left"><StackPanel Orientation="Horizontal">
+            <TextBlock Margin="0,0,10,0" VerticalAlignment="Center" Text="音频资源" Foreground="{StaticResource Muted}" FontSize="11"/><TextBlock x:Name="AudioStat" FontSize="20" FontWeight="SemiBold" Margin="0,2,0,0"/>
+            <Button x:Name="SceneAudioButton" Content="定位场景音频索引" Click="RevealSceneAudio" Visibility="Collapsed" Padding="7,3" Margin="10,2,0,0" VerticalAlignment="Center"/>
+        </StackPanel></Viewbox>
+    </Border>
+    <Border Style="{StaticResource Card}" Padding="10,4">
+        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left"><StackPanel Orientation="Horizontal">
+            <TextBlock Margin="0,0,10,0" VerticalAlignment="Center" Text="剧情文案 / 已关联语音" Foreground="{StaticResource Muted}" FontSize="11"/>
+            <TextBlock x:Name="TextStat" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        </StackPanel></Viewbox>
+    </Border>
+</UniformGrid>
+<Grid Grid.Row="2" x:Name="ResultFilters" SizeChanged="ResizeResultSummary" Margin="0,0,0,6">
+    <Grid.Resources>
+        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Padding" Value="10,6"/>
+        </Style>
+    </Grid.Resources>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="178"/></Grid.ColumnDefinitions>
+    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel Orientation="Horizontal">
+            <Button Content="全部" Tag="all" Click="FilterClick" Margin="0,0,5,0"/>
+            <Button Content="图片" Tag="image" Click="FilterClick" Margin="0,0,5,0"/>
+            <Button Content="音频" Tag="audio" Click="FilterClick" Margin="0,0,5,0"/>
+            <Button x:Name="StoryFilterButton" Content="文案" Tag="story" Click="FilterClick" Margin="0,0,5,0"/>
+            <Button x:Name="PatchFilterButton" Content="汉化版文本" Tag="patch-text" Click="FilterClick" Visibility="Collapsed" Margin="0,0,5,0"/>
+            <Button x:Name="MetaFilterButton" Content="Meta" Tag="meta" Click="FilterClick" Visibility="Collapsed" Margin="0,0,5,0"/>
+            <Button x:Name="DynamicPortraitFilterButton" Content="动态立绘" Tag="group:动态立绘模型" Click="FilterClick" Visibility="Collapsed" Margin="0,0,5,0"/>
+            <Button Content="待支持" Tag="pending" Click="FilterClick"/>
+            <ComboBox x:Name="CategoryPicker" Width="124" ToolTip="按资源类别筛选" AutomationProperties.Name="资源类别" Margin="6,0,0,0" SelectionChanged="CategorySelected"/>
+            <Button x:Name="AuxBatchButton" Content="批量翻译" Click="ToggleAuxiliaryBatch" Visibility="Collapsed" Margin="8,0,5,0"/>
+            <Button x:Name="ResultsTranslationSettingsButton" Content="翻译设置" Click="ShowTranslationSettings" Visibility="Collapsed" Margin="0,0,5,0"/>
+        </StackPanel>
+    </ScrollViewer>
+    <TextBox x:Name="SearchBox" Grid.Column="1" TextChanged="SearchChanged" ToolTip="搜索文件名、类别、角色或原文" AutomationProperties.Name="搜索资源" Padding="10,6" VerticalAlignment="Top" MinHeight="34"/>
+</Grid>
 <Grid Grid.Row="3"><Grid.ColumnDefinitions><ColumnDefinition Width="0.95*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1.2*"/></Grid.ColumnDefinitions>
 <Border Style="{StaticResource Card}" Padding="8"><Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-<WrapPanel>
+<ScrollViewer x:Name="ResultPickers" SizeChanged="ResizeResultSummary" Focusable="False"
+              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+<StackPanel Orientation="Horizontal">
+    <ComboBox x:Name="StoryVersionPicker" Visibility="Collapsed" Margin="0,0,8,6" DisplayMemberPath="Name"
+              ToolTip="按主剧本来源筛选，数字含选项。公共仅指 scn 包，不推断具体路线。台词导出和翻译模板跟随此选择。"
+              AutomationProperties.Name="按主剧本版本筛选" SelectionChanged="SpeakerChanged"/>
     <ComboBox x:Name="RoutePicker" Visibility="Collapsed" Margin="0,0,8,6" MinWidth="110" ToolTip="按脚本路线筛选" AutomationProperties.Name="按脚本路线筛选" SelectionChanged="SpeakerChanged"/>
     <ComboBox x:Name="SpeakerPicker" Visibility="Collapsed" HorizontalAlignment="Left" MinWidth="150" MaxWidth="240" Margin="0,0,8,6" AutomationProperties.Name="按说话人筛选" ToolTip="按说话人筛选，保留脚本顺序" SelectionChanged="SpeakerChanged"/>
     <ComboBox x:Name="TranslationLanguagePicker" Visibility="Collapsed" MinWidth="115" Margin="0,0,8,6" DisplayMemberPath="Name" AutomationProperties.Name="按译文版本筛选" ToolTip="按译文版本筛选" SelectionChanged="SpeakerChanged"/>
     <CheckBox x:Name="SuggestionOnlyBox" Visibility="Collapsed" VerticalAlignment="Center" Margin="10,0,0,6" Content="仅看候选原句" Click="SuggestionFilterClick"/>
-</WrapPanel>
-<ListBox Grid.Row="1" x:Name="AssetList" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Item" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="True" SelectionChanged="AssetSelected"><ListBox.ItemTemplate><DataTemplate><StackPanel><DockPanel><TextBlock Text="{Binding BrowseCategory}" Foreground="#2C69D7" FontSize="10"/><TextBlock Text="{Binding DisplaySize}" Foreground="{StaticResource Muted}" FontSize="10" HorizontalAlignment="Right"/></DockPanel><TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" Margin="0,5,0,4"/><TextBlock Text="{Binding State}" Foreground="{StaticResource Muted}" FontSize="10"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
-<ListBox Grid.Row="1" x:Name="StoryList" SelectionChanged="StorySelected" SelectionMode="Single" Visibility="Collapsed" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Item" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="True"
+</StackPanel>
+</ScrollViewer>
+<ListBox Grid.Row="1" x:Name="AssetList" ItemContainerStyle="{StaticResource ResourceRow}" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Item" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="True" SelectionChanged="AssetSelected">
+    <ListBox.ItemTemplate>
+        <DataTemplate>
+            <StackPanel>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding DisplaySize}" Foreground="{StaticResource Muted}" FontSize="10"/>
+                    <TextBlock Text="{Binding BrowseCategory}" Foreground="#2C69D7" FontSize="11" Margin="0,0,10,0"/>
+                    <TextBlock Text="{Binding State}" ToolTip="{Binding State}" Foreground="{StaticResource Muted}" FontSize="10" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <TextBlock Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,3,0,0"/>
+            </StackPanel>
+        </DataTemplate>
+    </ListBox.ItemTemplate>
+</ListBox>
+<ListBox Grid.Row="1" x:Name="StoryList" ItemContainerStyle="{StaticResource ResourceRow}" SelectionChanged="StorySelected" SelectionMode="Single" Visibility="Collapsed" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Item" ScrollViewer.CanContentScroll="True" ScrollViewer.IsDeferredScrollingEnabled="True"
          PreviewMouseLeftButtonDown="StoryListPreviewMouseLeftButtonDown" PreviewKeyDown="StoryListPreviewKeyDown"
          ScrollViewer.HorizontalScrollBarVisibility="Disabled" ItemTemplate="{StaticResource StoryRow}"/>
 </Grid></Border>
@@ -511,44 +699,346 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
         </Grid>
     </Border>
 </Grid>
-<ScrollViewer x:Name="CoExtractView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-<StackPanel>
-<TextBlock Text="AI 共解" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,4"/>
-<TextBlock Text="这年头ai都变成解包主力了............" Style="{StaticResource MutedText}" FontSize="12" Margin="0,0,0,16"/>
-<Border Style="{StaticResource Card}" Margin="0,0,0,14"><StackPanel>
-<TextBlock Text="外部 Agent 接入" FontSize="18" FontWeight="SemiBold"/>
-<TextBlock x:Name="CoExtractReadiness" Style="{StaticResource MutedText}" Margin="0,10,0,10" TextWrapping="Wrap"/>
-<WrapPanel>
-<Button Content="复制 Skill 路径" Click="CopySkillPath" Margin="0,0,8,4"/>
-<Button x:Name="CoExtractOpenSkill" Content="打开 Skill 目录" Click="OpenSkillDirectory" Margin="0,0,8,4"/>
-<Button Content="复制 MCP 配置 JSON" Click="CopyMcpConfiguration" Margin="0,0,8,4"/>
-<Button Content="复制 Agent 协作指引" Click="CopyAgentGuide" Margin="0,0,8,4"/>
-</WrapPanel></StackPanel></Border>
-<Border Style="{StaticResource Card}" Margin="0,0,0,14"><StackPanel>
-<TextBlock Text="当前共解目标" FontSize="18" FontWeight="SemiBold"/>
-<WrapPanel x:Name="CoExtractTargetRow" Visibility="Collapsed" Margin="0,10,0,2">
-<TextBlock Text="切换目标：" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-<ComboBox x:Name="CoExtractTargetPicker" MinWidth="280" DisplayMemberPath="Label" SelectionChanged="CoTargetSelected" AutomationProperties.Name="切换共解目标"/>
-</WrapPanel>
-<TextBlock x:Name="CoExtractSource" FontWeight="SemiBold" Foreground="#255BB2" Margin="0,10,0,4" TextWrapping="Wrap"/>
-<TextBlock x:Name="CoExtractDiagnosis" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,2,0,12"/>
-<WrapPanel>
-<Button x:Name="CoExtractCopyBrief" Content="复制项目缺口简报" Click="CopyProjectBrief" Margin="0,0,8,4"/>
-<Button x:Name="CoExtractRefresh" Content="刷新当前项目" Click="RefreshCoProject" Margin="0,0,8,4"/>
-</WrapPanel>
-<TextBlock Text="AI 补丁历史" FontWeight="SemiBold" Margin="0,16,0,6"/>
-<TextBlock x:Name="CoExtractHistoryEmpty" Text="暂无补丁记录" Style="{StaticResource MutedText}"/>
-<ListBox x:Name="CoExtractHistory" MaxHeight="195" SelectedValuePath="SnapshotId" SelectionChanged="CoPatchSelected"
-         ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="AI 补丁快照">
-<ListBox.ItemTemplate><DataTemplate><StackPanel Margin="4">
-<WrapPanel><TextBlock Text="{Binding Id}" FontWeight="SemiBold"/><TextBlock Text="{Binding AppliedUtc, StringFormat={}{0:yyyy-MM-dd HH:mm:ss zzz}}" Margin="12,0,0,0"/></WrapPanel>
-<TextBlock TextWrapping="Wrap"><Run Text="{Binding Provenance.Agent, Mode=OneWay}"/> <Run Text="{Binding Provenance.Tool, Mode=OneWay}"/> <Run Text="{Binding Provenance.Note, Mode=OneWay}"/></TextBlock>
-<WrapPanel><TextBlock Text="{Binding AddedAssets, StringFormat=新增资源 {0}}" Margin="0,0,12,0"/><TextBlock Text="{Binding UpdatedAssets, StringFormat=更新资源 {0}}" Margin="0,0,12,0"/><TextBlock Text="{Binding AddedDialogue, StringFormat=新增台词 {0}}" Margin="0,0,12,0"/><TextBlock Text="{Binding UpdatedDialogue, StringFormat=更新台词 {0}}"/></WrapPanel>
-</StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
-<Button x:Name="CoExtractRollback" Content="回滚此补丁" Click="RollbackCoPatch" HorizontalAlignment="Left" Margin="0,8,0,0"/>
-</StackPanel></Border>
-<local:OrganizeRulesEditor x:Name="CoExtractRules"/>
-</StackPanel></ScrollViewer>
+<Grid x:Name="CoExtractView" Visibility="Collapsed">
+<Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+<StackPanel Margin="0,0,0,14">
+    <TextBlock Text="AI 共解" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,4"/>
+    <TextBlock Text="这年头ai都变成解包主力了............" Style="{StaticResource MutedText}" FontSize="12" Margin="0,0,0,12"/>
+    <Border Style="{StaticResource Card}" Padding="8">
+        <WrapPanel>
+            <Button x:Name="CoExtractWorkbenchTab" Content="AI 共解工作台" Style="{StaticResource SettingsTab}" Tag="selected"
+                    Click="ShowCoExtractWorkbenchTab" IsEnabled="{Binding CanStartAction}"/>
+            <Button x:Name="CoExtractLocalEngineTab" Content="本机引擎" ToolTip="官方库未命中的陌生引擎与封包，查看或确认本机读取方案" Style="{StaticResource SettingsTab}"
+                    Click="ShowLocalEngineLibrary" IsEnabled="{Binding CanStartAction}"/>
+            <Button x:Name="CoExtractToolsTab" Content="工具库" ToolTip="查找内置工具，查看和管理 Agent 保存的本机工具" Style="{StaticResource SettingsTab}"
+                    Click="ShowToolLibrary" IsEnabled="{Binding CanStartAction}"/>
+            <Button x:Name="CoExtractIssuesTab" Content="问题反馈" ToolTip="官方识别器命中后处理异常，或蓝匣自身功能故障" Style="{StaticResource SettingsTab}" Click="OpenIssues" IsEnabled="{Binding CanStartAction}"/>
+        </WrapPanel>
+    </Border>
+</StackPanel>
+<ScrollViewer x:Name="CoExtractWorkbench" Grid.Row="1" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer.Resources>
+        <Style x:Key="WorkbenchSection" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="WorkbenchStep" TargetType="Border">
+            <Setter Property="Background" Value="#E9F1FF"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Margin" Value="0,0,10,0"/>
+            <Setter Property="TextElement.Foreground" Value="#2459B8"/>
+            <Setter Property="TextElement.FontWeight" Value="Bold"/>
+        </Style>
+        <Style x:Key="WorkbenchDetails" TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+            <Setter Property="TextTrimming" Value="None"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="LineHeight" Value="19"/>
+        </Style>
+    </ScrollViewer.Resources>
+    <StackPanel>
+        <Border Style="{StaticResource Card}" Padding="18,11" Margin="0,0,0,12">
+            <Grid>
+                <TextBlock x:Name="CoConnectionStatus" FontWeight="SemiBold" VerticalAlignment="Top"
+                           Margin="0,2,198,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                <Expander x:Name="CoConnectionDetails" IsExpanded="False" HorizontalContentAlignment="Stretch"
+                          Foreground="{StaticResource Accent}" HorizontalAlignment="Stretch" FlowDirection="RightToLeft">
+                    <Expander.Header><TextBlock Text="连接 AI 与配置指引" FlowDirection="LeftToRight"/></Expander.Header>
+                    <StackPanel FlowDirection="LeftToRight" Margin="0,9,0,0">
+                        <TextBlock x:Name="CoExtractReadiness" Style="{StaticResource WorkbenchDetails}" Margin="0,0,0,9"/>
+                        <WrapPanel>
+                            <Button Content="复制 Skill 路径" Click="CopySkillPath" Margin="0,0,8,4" Padding="12,6"/>
+                            <Button x:Name="CoExtractOpenSkill" Content="打开 Skill 目录" Click="OpenSkillDirectory" Margin="0,0,8,4" Padding="12,6"/>
+                            <Button Content="复制 MCP 配置" Click="CopyMcpConfiguration" Margin="0,0,8,4" Padding="12,6"/>
+                            <Button Content="复制 AI 协作指引" Click="CopyAgentGuide" Margin="0,0,8,4" Padding="12,6"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Expander>
+            </Grid>
+        </Border>
+
+        <Border Style="{StaticResource Card}" Padding="20,16" Margin="0,0,0,12">
+            <StackPanel>
+                <WrapPanel x:Name="CoExtractTargetRow" Visibility="Collapsed" Margin="0,0,0,6">
+                    <TextBlock Text="切换目标" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <ComboBox x:Name="CoExtractTargetPicker" MinWidth="240" MaxWidth="420" DisplayMemberPath="Label"
+                              SelectionChanged="CoTargetSelected" AutomationProperties.Name="切换共解目标"/>
+                </WrapPanel>
+                <TextBlock x:Name="CoExtractSource" FontWeight="SemiBold" FontSize="19" TextWrapping="Wrap"/>
+                <TextBlock x:Name="CoExtractDiagnosis" Style="{StaticResource MutedText}" Margin="0,3,0,0"/>
+                <TextBlock x:Name="CoRouteHint" Foreground="#2459B8" TextWrapping="Wrap" Visibility="Collapsed"
+                           Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"/>
+                <WrapPanel x:Name="CoLaunchActions" Margin="0,8,0,0">
+                    <Button x:Name="CoExtractCopyBrief" Content="复制给 AI（常规共解）" Click="CopyProjectBrief"
+                            Style="{StaticResource Primary}" IsEnabled="False" Margin="0,0,8,4"/>
+                    <Button x:Name="CoTaskBegin" Content="加密沙箱共解"
+                            Click="BeginCoTask" IsEnabled="{Binding CanStartAction}" Visibility="Collapsed" Margin="0,0,8,4"/>
+                    <Button x:Name="CoTaskAbortPreparation" Content="取消准备" Click="AbortCoTaskPreparation"
+                            Visibility="Collapsed" Margin="0,0,8,4"/>
+                    <Button x:Name="CoGoRegularExtract" Content="去「提取资源」" Click="GoRegularExtract"
+                            Visibility="Collapsed" Margin="0,0,0,4"/>
+                    <Button x:Name="CoReportIssue" Content="反馈此问题" Tag="co-extract" Click="OpenIssues"
+                            ToolTip="为当前目标起草问题反馈，核对后可手动发送" Visibility="Collapsed" Margin="0,0,0,4"/>
+                </WrapPanel>
+                <StackPanel x:Name="CoTaskArea">
+                    <StackPanel x:Name="CoTaskIdentity" Visibility="Collapsed">
+                        <TextBlock x:Name="CoTaskTarget" Visibility="Collapsed" TextWrapping="Wrap" FontWeight="SemiBold"
+                                   Foreground="#935509" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
+                    <TextBlock x:Name="CoTaskNotice" TextWrapping="Wrap" Margin="0,5,0,0" Foreground="#2459B8"/>
+                    <StackPanel x:Name="CoTaskCard" Visibility="Collapsed">
+                        <Expander x:Name="CoTaskNative" IsExpanded="True" Margin="0,14,0,0" HorizontalContentAlignment="Stretch">
+                            <Expander.Header>
+                                <StackPanel Orientation="Horizontal">
+                                    <Border Style="{StaticResource WorkbenchStep}"><TextBlock Text="1" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                                    <TextBlock Text="安全授权" Style="{StaticResource WorkbenchSection}"/>
+                                </StackPanel>
+                            </Expander.Header>
+                            <StackPanel Margin="28,7,0,0">
+                                <StackPanel x:Name="CoTaskComponents"/>
+                                <Grid x:Name="CoTaskHxSourcePanel" Visibility="Collapsed" Margin="0,6,0,4">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="解密主程序来源" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <ComboBox x:Name="CoTaskHxSource" Grid.Column="1" AutomationProperties.Name="解密主程序来源"
+                                              MaxWidth="460" HorizontalAlignment="Left" Padding="8,4"
+                                              SelectionChanged="CoHxSourceChanged"/>
+                                </Grid>
+                                <TextBlock x:Name="CoTaskNativeNotice" Style="{StaticResource MutedText}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </Expander>
+                        <StackPanel x:Name="CoTaskProfileNotice" Margin="28,7,0,0" Visibility="Collapsed">
+                            <TextBlock Text="临时开启独立隔离沙箱" FontWeight="SemiBold"/>
+                            <TextBlock Style="{StaticResource MutedText}" Margin="0,1,0,4"
+                                       Text="每个解密步骤都会临时创建独立隔离环境，用完自动清理，不能联网或改动游戏文件，也可随时撤销。"/>
+                            <WrapPanel VerticalAlignment="Center">
+                                <CheckBox x:Name="CoTaskProfileOnce" Click="CoPackageClicked" Content="仅本次任务允许开启隔离沙箱"/>
+                                <TextBlock x:Name="CoTaskProfileMissingHint" Text="← 还需勾选此项才能点击下方授权" Foreground="#2459B8"
+                                           FontWeight="SemiBold" Visibility="Collapsed" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="CoTaskProfileSaved" Style="{StaticResource MutedText}" Visibility="Collapsed"
+                                       Text="已在「设置 → 共解权限」中记住允许，无需每次重勾。"/>
+                        </StackPanel>
+                        <Border Background="{StaticResource Line}" Height="1" Margin="0,12,0,10"/>
+                        <StackPanel Orientation="Horizontal" Margin="26,0,0,0">
+                            <Border Style="{StaticResource WorkbenchStep}"><TextBlock Text="2" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                            <TextBlock Text="完成后怎么保存" Style="{StaticResource WorkbenchSection}"/>
+                        </StackPanel>
+                        <StackPanel Margin="28,5,0,0">
+                            <WrapPanel>
+                                <RadioButton x:Name="CoTaskCreate" Content="自动新建项目" GroupName="CoWriteMode" Checked="ChangeCoWriteMode" Margin="0,4,20,4"/>
+                                <RadioButton x:Name="CoTaskPatch" Content="补充到当前项目" GroupName="CoWriteMode" Checked="ChangeCoWriteMode" Margin="0,4,20,4"/>
+                                <RadioButton x:Name="CoTaskStage" Content="仅暂存测试（不建库）" GroupName="CoWriteMode" IsChecked="True" Checked="ChangeCoWriteMode" Margin="0,4,20,4"/>
+                                <CheckBox x:Name="CoTaskRegister" Content="完成后加入资源库" Click="ChangeCoWriteMode" IsEnabled="False" Margin="0,4"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="CoTaskWriteResetNotice" TextWrapping="Wrap" Visibility="Collapsed" Foreground="#935509"
+                                       Text="已取消解密授权，保存方式已切回仅暂存测试。" Margin="0,2,0,0" AutomationProperties.LiveSetting="Polite"/>
+                            <TextBlock x:Name="CoTaskWriteHint" Style="{StaticResource MutedText}"/>
+                            <Grid x:Name="CoTaskBudgetPanel" Visibility="Collapsed" Margin="0,6,0,0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <TextBlock Text="临时空间上限" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <ComboBox Grid.Column="1" x:Name="CoTaskByteBudget" AutomationProperties.Name="临时空间上限"
+                                          MinWidth="148" Padding="8,4" SelectedIndex="0" SelectionChanged="CoBudgetChanged">
+                                    <ComboBoxItem Content="16 GiB（默认）"/>
+                                    <ComboBoxItem Content="32 GiB"/>
+                                    <ComboBoxItem Content="64 GiB"/>
+                                </ComboBox>
+                                <TextBlock Grid.Column="2" x:Name="CoTaskVolumeHint" Margin="12,0,0,0" VerticalAlignment="Center"
+                                           Style="{StaticResource MutedText}" AutomationProperties.LiveSetting="Polite"/>
+                                <TextBlock Grid.Row="1" Grid.ColumnSpan="3" x:Name="CoTaskBudgetHint" Margin="0,4,0,0"
+                                           Visibility="Collapsed" TextWrapping="Wrap" Style="{StaticResource MutedText}"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                            </Grid>
+                        </StackPanel>
+                        <Border Background="{StaticResource Line}" Height="1" Margin="0,12,0,10"/>
+                        <Expander x:Name="CoTaskPackagesExpander" IsExpanded="False" HorizontalContentAlignment="Stretch">
+                            <Expander.Header>
+                                <WrapPanel>
+                                    <Border Style="{StaticResource WorkbenchStep}"><TextBlock Text="3" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                                    <TextBlock Text="处理范围" Style="{StaticResource WorkbenchSection}" Margin="0,0,12,0"/>
+                                    <TextBlock x:Name="CoTaskPackageCount" Foreground="#255BB2" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                    <TextBlock Text="展开自选" Margin="10,0,0,0" VerticalAlignment="Center">
+                                      <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+                                          <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsExpanded, RelativeSource={RelativeSource AncestorType=Expander}}" Value="True">
+                                              <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                          </Style.Triggers>
+                                        </Style>
+                                      </TextBlock.Style>
+                                    </TextBlock>
+                                </WrapPanel>
+                            </Expander.Header>
+                            <StackPanel Margin="28,6,0,0">
+                                <CheckBox x:Name="CoTaskSelectAll" Content="全选" Click="SelectAllCoPackages" Margin="2,4,0,6"/>
+                                <ListBox x:Name="CoTaskPackages" MaxHeight="245" AutomationProperties.Name="允许访问的候选封包"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                         VirtualizingPanel.VirtualizationMode="Recycling">
+                                    <ListBox.ItemContainerStyle>
+                                        <Style TargetType="ListBoxItem">
+                                            <Setter Property="Padding" Value="0"/>
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        </Style>
+                                    </ListBox.ItemContainerStyle>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsEnabled="{Binding CanSelect}" ToolTip="{Binding Label}" ToolTipService.ShowOnDisabled="True"
+                                                      IsChecked="{Binding Selected,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
+                                                      Click="CoPackageClicked" Margin="2,3">
+                                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
+                                            </CheckBox>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                    <Border x:Name="CoTaskPairing" Margin="0,12,0,0" Background="#EFF5FF" BorderBrush="#DCE9FF"
+                            Visibility="Collapsed" BorderThickness="1" Padding="14,10" CornerRadius="10">
+                        <StackPanel>
+                            <WrapPanel VerticalAlignment="Center">
+                                <Border x:Name="CoTaskPairingStep" Style="{StaticResource WorkbenchStep}"><TextBlock Text="4" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                                <TextBlock Text="连接 AI（配对码）" Style="{StaticResource WorkbenchSection}" Margin="0,0,12,4"/>
+                                <TextBlock Text="仅发给本次使用的 AI 对话，请勿公开分享。" Foreground="#526A90" FontSize="12" Margin="0,0,0,4" VerticalAlignment="Center"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="CoTaskPairingHint" Style="{StaticResource MutedText}" Margin="0,2,0,6"
+                                       Text="请先点击下方「授权并开始共解」，再复制发给 AI（也可先发给 AI 连接，等授权后自动继续）。"/>
+                            <WrapPanel Margin="0,2,0,0">
+                                <TextBox x:Name="CoTaskCode" IsReadOnly="True" FontFamily="Consolas" FontSize="16" MinWidth="320"
+                                         IsUndoEnabled="False" Padding="9,5" VerticalContentAlignment="Center" AutomationProperties.Name="本次配对码"/>
+                                <Button x:Name="CoTaskCopyPrompt" Content="复制发给 AI（含启动引导）"
+                                        Click="CopyCoTaskCode" IsEnabled="False" Margin="8,0,0,0" Padding="12,6"/>
+                                <Button x:Name="CoTaskCopyCode" Content="仅复制配对码" Click="CopyCoTaskCode" IsEnabled="False"
+                                        Margin="8,0,0,0" Padding="12,6"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="CoTaskCopyStatus" Foreground="#2459B8" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                            <TextBlock Style="{StaticResource WorkbenchDetails}" Margin="0,5,0,0"
+                                       Text="如 AI 尚未接入蓝匣，请先展开右上角「连接 AI 与配置指引」配置一次 MCP。"/>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel x:Name="CoTaskProgress" Visibility="Collapsed" Margin="0,12,0,0">
+                        <Border CornerRadius="10" Background="#F3F7FF" Padding="14,11">
+                            <StackPanel>
+                                <TextBlock x:Name="CoTaskCurrent" FontSize="16" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="CoTaskCounts" Style="{StaticResource MutedText}" Margin="0,3,0,0"/>
+                                <TextBlock x:Name="CoTaskFailure" Visibility="Collapsed" Foreground="#A23721" TextWrapping="Wrap"
+                                           Margin="0,6,0,2" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                        </Border>
+                        <Button x:Name="CoTaskOpenProject" Content="打开此项目" Click="OpenCoTaskProject" Visibility="Collapsed"
+                                Style="{StaticResource Primary}" HorizontalAlignment="Left" Margin="0,10,0,4" ToolTip="打开本次共解保存的项目"/>
+                        <WrapPanel x:Name="CoTaskActions" Margin="0,10,0,0">
+                            <Button x:Name="CoTaskCancelStep" Content="取消当前步骤" Click="CancelCoTaskStep" Margin="0,0,8,4"/>
+                            <Button x:Name="CoTaskRevokeProfile" Content="撤销隔离沙箱权限" Click="RevokeCoProfile" Visibility="Collapsed" Margin="0,0,8,4"/>
+                            <Button x:Name="CoTaskStop" Content="结束任务" Click="StopCoTask" Margin="0,0,0,4"/>
+                        </WrapPanel>
+                        <StackPanel x:Name="CoStagePanel" Visibility="Collapsed" Margin="0,10,0,0">
+                            <TextBlock x:Name="CoStageUsage" Style="{StaticResource MutedText}" AutomationProperties.LiveSetting="Polite"/>
+                            <WrapPanel Margin="0,5,0,0">
+                                <Button x:Name="CoRecoverCurrent" Content="恢复并保存本次成果" Click="RecoverStage"
+                                        Style="{StaticResource Primary}" Visibility="Collapsed" Margin="0,0,10,0"/>
+                                <Button x:Name="CoStageClear" Content="清理临时缓存" Click="ClearCoStage" IsEnabled="False"
+                                        ToolTip="仅删除本次任务的临时文件，清理后无法续跑。已保存的项目会保留。"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="CoCurrentRecoveryResult" Visibility="Collapsed" Style="{StaticResource MutedText}"
+                                       AutomationProperties.LiveSetting="Polite" Margin="0,5,0,0"/>
+                        </StackPanel>
+                        <Expander x:Name="CoTaskEventsExpander" Header="查看详细步骤记录" IsExpanded="False"
+                                  Margin="0,12,0,0" HorizontalContentAlignment="Stretch">
+                            <ListBox x:Name="CoTaskEvents" MaxHeight="195" Margin="0,6,0,0" AutomationProperties.Name="共解步骤记录"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                                <ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></ListBox.ItemTemplate>
+                            </ListBox>
+                        </Expander>
+                    </StackPanel>
+                </StackPanel>
+
+                <Expander x:Name="CoTaskTechDetails" Header="技术详情与文件校验（开发者 / 安全核验）" Foreground="{StaticResource Muted}"
+                          IsExpanded="False" HorizontalContentAlignment="Stretch" Margin="0,12,0,0">
+                    <StackPanel Margin="26,5,0,0">
+                        <TextBlock x:Name="CoExtractTechnicalTarget" Style="{StaticResource WorkbenchDetails}"/>
+                        <StackPanel x:Name="CoTaskTechnicalPanel" Visibility="Collapsed">
+                            <TextBlock Text="本次任务" FontWeight="SemiBold" Margin="0,8,0,2"/>
+                            <TextBlock x:Name="CoTaskLocation" Style="{StaticResource WorkbenchDetails}"/>
+                            <TextBlock x:Name="CoTaskLimits" Style="{StaticResource WorkbenchDetails}"/>
+                            <TextBlock x:Name="CoTaskTechnicalText" Style="{StaticResource WorkbenchDetails}"/>
+                            <TextBlock x:Name="CoTaskTechnicalReceipt" Style="{StaticResource WorkbenchDetails}"/>
+                            <Expander x:Name="CoTaskDiagnostics" Header="通信演练（开发者用）" IsExpanded="False"
+                                      HorizontalContentAlignment="Stretch" Margin="0,7,0,0">
+                                <StackPanel Margin="26,4,0,0">
+                                    <TextBlock Style="{StaticResource MutedText}" Text="通信演练仅测试连接。请取消解密授权，选择「仅暂存测试」。"/>
+                                    <CheckBox x:Name="CoTaskInspect" Content="模拟检查 · mock-inspect" IsChecked="False" Click="CoPackageClicked" Margin="0,3"/>
+                                    <CheckBox x:Name="CoTaskVerify" Content="模拟复核 · mock-verify" IsChecked="False" Click="CoPackageClicked" Margin="0,3"/>
+                                    <CheckBox x:Name="CoTaskEcho" Content="隔离回显 · echo（仅测试）" IsChecked="False" Click="CoPackageClicked" Margin="0,3" ToolTipService.ShowOnDisabled="True"/>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </StackPanel>
+                </Expander>
+                <StackPanel Visibility="{Binding Visibility, ElementName=CoTaskCard}" Margin="0,12,0,0">
+                    <TextBlock x:Name="CoTaskApproveHint" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#2459B8"
+                               Margin="0,0,0,4" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock Style="{StaticResource MutedText}" Margin="0,0,0,9"
+                               Text="授权仅限本次任务。AI 可在所选范围内切换封包并重试，开始后不能更改保存方式。"/>
+                    <WrapPanel>
+                        <Button x:Name="CoTaskApprove" IsEnabled="False" Style="{StaticResource Primary}" Content="授权并开始共解" Click="DecideCoTask" Margin="0,0,8,0"/>
+                        <Button x:Name="CoTaskDismiss" Content="取消" Click="DecideCoTask"/>
+                    </WrapPanel>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border Style="{StaticResource Card}" Padding="18,12">
+            <Expander x:Name="CoWorkbenchAdvanced" IsExpanded="False" HorizontalContentAlignment="Stretch">
+                <Expander.Header>
+                    <WrapPanel>
+                        <TextBlock Text="高级与维护工具（恢复缓存 / 补丁记录 / 整理规则 / 通信测试）" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="CoPatchBadge" Visibility="Collapsed" Margin="10,0,0,0" Foreground="#2459B8"/>
+                    </WrapPanel>
+                </Expander.Header>
+                <StackPanel Margin="8,12,0,0">
+                    <WrapPanel>
+                        <Button x:Name="CoRecoverHistory" Click="RecoverStage" Content="从历史临时缓存恢复项目" Padding="12,7" HorizontalAlignment="Left"/>
+                        <Button x:Name="CoHistoryInspect" Click="InspectHistoryStages" Content="查看历史缓存占用" Margin="8,0,0,0" Padding="12,7"/>
+                    </WrapPanel>
+                    <StackPanel x:Name="CoHistoryPanel" Visibility="Collapsed" Margin="0,6,0,0">
+                        <ComboBox x:Name="CoHistoryPicker" DisplayMemberPath="Title" SelectionChanged="HistoryStageSelected"
+                                  AutomationProperties.Name="按任务选择历史缓存"/>
+                        <TextBlock x:Name="CoHistorySummary" Margin="0,5,0,0" TextWrapping="Wrap" Style="{StaticResource MutedText}"/>
+                        <Button x:Name="CoHistoryClear" Click="ClearHistoryStage" IsEnabled="False" Margin="0,5,0,0" Padding="12,7"
+                                HorizontalAlignment="Left" Content="复核并清理选中缓存…"/>
+                    </StackPanel>
+                    <TextBlock x:Name="CoRecoveryResult" Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite" Style="{StaticResource MutedText}"/>
+                    <WrapPanel Margin="0,10,0,0">
+                        <Button x:Name="CoExtractRefresh" Content="刷新当前项目" Click="RefreshCoProject" Margin="0,0,8,4" Padding="12,7"/>
+                    </WrapPanel>
+                    <TextBlock Text="AI 补丁历史" FontWeight="SemiBold" Margin="0,16,0,6"/>
+                    <TextBlock x:Name="CoExtractHistoryEmpty" Text="暂无补丁记录" Style="{StaticResource MutedText}"/>
+                    <ListBox x:Name="CoExtractHistory" MaxHeight="195" SelectedValuePath="SnapshotId" SelectionChanged="CoPatchSelected"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="AI 补丁快照">
+                    <ListBox.ItemTemplate><DataTemplate><StackPanel Margin="4">
+                    <WrapPanel><TextBlock Text="{Binding Id}" FontWeight="SemiBold"/><TextBlock Text="{Binding AppliedUtc, StringFormat={}{0:yyyy-MM-dd HH:mm:ss zzz}}" Margin="12,0,0,0"/></WrapPanel>
+                    <TextBlock TextWrapping="Wrap"><Run Text="{Binding Provenance.Agent, Mode=OneWay}"/> <Run Text="{Binding Provenance.Tool, Mode=OneWay}"/> <Run Text="{Binding Provenance.Note, Mode=OneWay}"/></TextBlock>
+                    <WrapPanel><TextBlock Text="{Binding AddedAssets, StringFormat=新增资源 {0}}" Margin="0,0,12,0"/><TextBlock Text="{Binding UpdatedAssets, StringFormat=更新资源 {0}}" Margin="0,0,12,0"/><TextBlock Text="{Binding AddedDialogue, StringFormat=新增台词 {0}}" Margin="0,0,12,0"/><TextBlock Text="{Binding UpdatedDialogue, StringFormat=更新台词 {0}}"/></WrapPanel>
+                    </StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
+                    <Button x:Name="CoExtractRollback" Content="回滚此补丁" Click="RollbackCoPatch" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+                    <TextBlock Style="{StaticResource MutedText}" Margin="0,10,0,12"
+                               Text="测试连接时，打开加密沙箱后选择「仅暂存测试」，再展开「技术详情与文件校验」中的通信演练。"/>
+                    <local:OrganizeRulesEditor x:Name="CoExtractRules"/>
+                </StackPanel>
+            </Expander>
+        </Border>
+    </StackPanel>
+</ScrollViewer>
+<local:IssueProposalPanel x:Name="CoIssueLibrary" Grid.Row="1" Visibility="Collapsed" IsEnabled="{Binding CanStartAction}"/>
+<local:LocalEngineLibraryPanel x:Name="CoLocalEngineLibrary" Grid.Row="1" Visibility="Collapsed" IsEnabled="{Binding CanStartAction}"/>
+<local:ToolLibraryPanel x:Name="CoToolLibrary" Grid.Row="1" Visibility="Collapsed" IsEnabled="{Binding CanStartAction}"
+                        OpenOutbox="OpenToolOutbox"/>
+</Grid>
 <Grid x:Name="SettingsView" Visibility="Collapsed">
     <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
@@ -559,9 +1049,30 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
             <Button x:Name="NavTranslationSettings" Content="译  翻译设置" Style="{StaticResource SettingsTab}" Click="ShowTranslationSettings" IsEnabled="{Binding CanStartAction}"/>
             <Button x:Name="NavHelp" Content="i  使用说明" Style="{StaticResource SettingsTab}" Click="ShowHelp" IsEnabled="{Binding CanStartAction}"/>
             <Button x:Name="NavUpdate" Content="↻  软件更新" Style="{StaticResource SettingsTab}" Click="ShowUpdate" IsEnabled="{Binding CanStartAction}"/>
+            <Button x:Name="NavCoPermissions" Content="共解权限" Style="{StaticResource SettingsTab}" Click="ShowCoPermissions" IsEnabled="{Binding CanStartAction}"/>
+            <Button x:Name="NavTelemetrySettings" Content="✉  反馈与改进" Style="{StaticResource SettingsTab}" Click="ShowTelemetrySettings" IsEnabled="{Binding CanStartAction}"/>
         </WrapPanel>
     </Border>
     <Grid Grid.Row="1">
+        <local:TelemetrySettingsPanel x:Name="TelemetrySettingsView" Visibility="Collapsed"/>
+        <ScrollViewer x:Name="CoPermissionsView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock Text="共解权限" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,20"/>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="敏感权限 · Windows 隔离辅助进程" FontSize="18" FontWeight="SemiBold"/>
+                        <TextBlock TextWrapping="Wrap" LineHeight="25" Margin="0,10,0,12"
+                                   Text="在 AI 共解任务中勾选隔离动作并批准任务后，蓝匣会在当前 Windows 账户下为每个隔离步骤临时注册专属 AppContainer 配置，步骤结束后自动删除。普通扫描和提取不使用此权限。"/>
+                        <TextBlock Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,12"
+                                   Text="为兼容 Windows 的 WOW64 加载要求，x86 辅助进程使用零能力 AppContainer 和 Job Object。它可读取 Windows 向容器公开的系统资源，不能联网或启动子进程。蓝匣仅开放本步骤的暂存目录，不授予游戏目录写权限。"/>
+                        <CheckBox x:Name="AllowCoWorkerProfiles" Click="ChangeCoProfileSetting" Content="记住此授权，允许蓝匣为隔离步骤临时注册容器配置"/>
+                        <TextBlock Style="{StaticResource MutedText}" Margin="0,10,0,0" TextWrapping="Wrap"
+                                   Text="默认关闭。也可在任务卡上单次授权。记住的授权仅适用于当前 Windows 账户和此安装位置。关闭时立即撤销当前任务的隔离权限，重新开启仅适用于新授权的任务。"/>
+                        <TextBlock x:Name="CoProfileSettingsStatus" Margin="0,12,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
         <Grid x:Name="TranslationSettingsScreen" Visibility="Collapsed">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
             <Button x:Name="BackToTranslationResults" Content="返回结果" Click="ReturnToTranslationResults" HorizontalAlignment="Left"
@@ -576,6 +1087,12 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
                         <TextBlock Text="从文件夹到资源" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,10"/>
                         <TextBlock x:Name="HelpText" TextWrapping="Wrap" LineHeight="28" FontSize="14"/>
                         <Button x:Name="EngineLibraryButton" Content="打开引擎库" Click="OpenEngineLibrary" HorizontalAlignment="Left" Margin="0,16,0,0"/>
+                        <WrapPanel Margin="0,8,0,0">
+                            <Button x:Name="HelpLocalEnginesButton" Content="本机引擎" Click="ShowLocalEngineLibrary" IsEnabled="{Binding CanStartAction}"
+                                    AutomationProperties.HelpText="本机探索出的引擎和解码方法" Margin="0,0,10,0"/>
+                            <TextBlock x:Name="HelpLocalEnginesDescription" Text="本机探索出的引擎和解码方法"
+                                       Style="{StaticResource MutedText}" FontSize="12" VerticalAlignment="Center"/>
+                        </WrapPanel>
                         <Button x:Name="FormatCatalogButton" Content="打开格式兼容清单" Click="OpenFormatCatalog" HorizontalAlignment="Left" Margin="0,16,0,0"/>
                     </StackPanel>
                 </Border>
@@ -637,5 +1154,15 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
     <Button x:Name="OpenCancelButton" Content="取消打开" Click="CancelTask" Visibility="Collapsed" Padding="7,3" Margin="12,0,10,0"/>
     <TextBlock x:Name="FooterVersionText" FontSize="10" Foreground="#8B9BB1" VerticalAlignment="Center"/>
 </StackPanel></Grid></Border>
+<Border x:Name="LibraryPendingPanel" Grid.Row="3" Background="#FFF5DB" Padding="16,6" Visibility="Collapsed">
+    <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="LibraryPendingNotice" VerticalAlignment="Center" Foreground="#795111" FontSize="12" Margin="0,0,10,0"/>
+        <ComboBox x:Name="LibraryPendingPaths" Grid.Column="1" DisplayMemberPath="Root" SelectionChanged="PendingRegistrationChanged"
+                  ToolTip="{Binding SelectedItem.Root, RelativeSource={RelativeSource Self}}" AutomationProperties.Name="待保存记录的项目路径" IsEnabled="{Binding CanStartAction}"/>
+        <Button x:Name="LibraryRetryButton" Grid.Column="2" Content="重试登记" Click="RetryLibraryRegistration" IsEnabled="{Binding CanStartAction}" Margin="8,0" Padding="10,4"/>
+        <Button x:Name="LibraryFolderButton" Grid.Column="3" Content="打开目录" Click="OpenPendingFolder" IsEnabled="{Binding CanStartAction}" Padding="10,4"/>
+    </Grid>
+</Border>
 </Grid></Grid>
 </Window>

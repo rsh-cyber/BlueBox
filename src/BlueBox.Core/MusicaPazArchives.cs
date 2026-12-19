@@ -37,13 +37,25 @@ internal static partial class LegacyArchives
     {
         if (header.Length < 4) return false;
         string stem = Path.GetFileNameWithoutExtension(file.Name).ToLowerInvariant();
+        string bank = PazBank(stem);
         var profiles = MusicaPazProfiles.Value;
         uint signature = U32(header);
         var exact = profiles.FirstOrDefault(p => p.Signature != 0 && p.Signature == signature);
-        if (exact != null) return exact.Keys.ContainsKey(stem) && HasPazIndex(header, file.Length, exact.Version > 0 ? 32 : 0);
-        return profiles.Any(p => p.Signature == 0 && p.Keys.ContainsKey(stem)) &&
-               (HasPazIndex(header, file.Length, 0) || HasPazIndex(header, file.Length, 32));
+        if (exact != null) return PazKey(exact, stem, bank) != null && HasPazIndex(header, file.Length, exact.Version > 0 ? 32 : 0);
+        bool oldIndex = HasPazIndex(header, file.Length, 0);
+        bool newIndex = HasPazIndex(header, file.Length, 32);
+        return profiles.Any(p => p.Signature == 0 && (p.Version == 0 ? oldIndex : newIndex) && PazKey(p, stem, bank) != null);
     }
+
+    internal static string PazBank(string stem)
+    {
+        int end = stem.Length;
+        while (end > 0 && char.IsAsciiDigit(stem[end - 1])) end--;
+        return stem[..end].ToLowerInvariant();
+    }
+
+    private static MusicaPazKey? PazKey(MusicaPazProfile profile, string stem, string bank) =>
+        profile.Keys.GetValueOrDefault(stem) ?? profile.Keys.GetValueOrDefault(bank);
 
     private static IEnumerable<string> PazVolumePaths(string path)
     {
@@ -75,12 +87,13 @@ internal static partial class LegacyArchives
         var parts = ReadPazVolumes(reader);
         long total = parts[^1].Start + parts[^1].Length;
         string stem = reader.Stem.ToLowerInvariant();
-        bool movie = stem == "mov";
-        bool audio = stem is "bgm" or "se" or "voice" or "pmbgm" or "pmse" or "pmvoice";
+        string bank = PazBank(stem);
+        bool movie = bank == "mov";
+        bool audio = bank is "bgm" or "se" or "voice" or "pmbgm" or "pmse" or "pmvoice";
         var profiles = MusicaPazProfiles.Value;
         uint signature = reader.Dword(0);
         var exact = profiles.FirstOrDefault(p => p.Signature != 0 && p.Signature == signature);
-        var matching = profiles.Where(p => p.Signature == 0 && p.Keys.ContainsKey(stem)).ToArray();
+        var matching = profiles.Where(p => p.Signature == 0 && PazKey(p, stem, bank) != null).ToArray();
         IEnumerable<MusicaPazProfile> choices = exact == null ? matching : [exact];
         if (exact == null)
         {
@@ -90,24 +103,22 @@ internal static partial class LegacyArchives
             if (linked.Length == 1) choices = linked;
         }
         var accepted = new List<MusicaPazIndex>();
-        foreach (var profile in choices.DistinctBy(p => PazProfileKey(p, stem)))
+        foreach (var profile in choices.DistinctBy(p => PazProfileKey(p, PazKey(p, stem, bank))))
         {
             reader.Cancellation.ThrowIfCancellationRequested();
-            if (!profile.Keys.TryGetValue(stem, out var key) || key.Index == null || !movie && key.Data == null) continue;
-            try { accepted.Add(ParsePazIndex(reader, profile, key, total, movie)); }
-            catch (Exception error) when (error is InvalidDataException or DecoderFallbackException or OverflowException)
-            { }
+            if (PazKey(profile, stem, bank) is not { Index: not null } key || !movie && key.Data == null) continue;
+            Consider(profile, key, clearMovieIndex: false);
         }
+        // A signed numbered movie supplement can carry a clear directory and a zero RC4 seed table.
+        // The signed profile still supplies the password used to verify each movie.
+        if (accepted.Count == 0 && movie && stem != bank && exact != null && PazMovieMode(exact) == 2 &&
+            PazKey(exact, stem, bank) is { Index: not null } clearKey)
+            Consider(exact, clearKey, clearMovieIndex: true);
         if (accepted.Count != 1)
             throw new InvalidDataException("PAZ 缺少能够唯一校验目录和载荷密钥的方案。");
         var index = accepted[0];
         byte[]? lookup = index.VideoTable;
-        int mode = 0;
-        if (movie)
-        {
-            mode = index.Profile.TwoDimensional ? 3 : index.Profile.Version > 0 ? 2 : 1;
-            if (mode != 2) lookup = InvertPazMovie(lookup!);
-        }
+        int mode = movie ? PazMovieMode(index.Profile) : 0;
 
         foreach (var member in index.Members)
         {
@@ -123,18 +134,30 @@ internal static partial class LegacyArchives
                 password.CopyTo(metadata, 1 + key.Length);
             }
             else if (mode == 2)
-                metadata = lookup!.Select((value, i) => (byte)(value ^ password[i % password.Length])).ToArray();
+                metadata = PazRc4MovieKey(lookup!, password);
             else
                 metadata = lookup!;
             int flags = mode | (member.Packed ? 4 : 0) | (index.Profile.Version >= 2 ? 8 : 0);
             reader.Add(member.Name, member.Offset, member.Aligned, Storage.MusicaPazPayload,
                 expanded: member.Expanded, key: index.Xor, channels: member.Stored, bits: flags, mask: metadata, regions: regions);
         }
+
+        void Consider(MusicaPazProfile profile, MusicaPazKey key, bool clearMovieIndex)
+        {
+            try
+            {
+                var index = ParsePazIndex(reader, profile, key, total, movie, clearMovieIndex);
+                if (clearMovieIndex) VerifyPazClearMoviePayloads(reader, index, parts);
+                accepted.Add(index);
+            }
+            catch (Exception error) when (error is InvalidDataException or DecoderFallbackException or OverflowException)
+            { }
+        }
     }
 
-    private static string PazProfileKey(MusicaPazProfile profile, string stem)
+    private static string PazProfileKey(MusicaPazProfile profile, MusicaPazKey? key)
     {
-        if (!profile.Keys.TryGetValue(stem, out var key)) return profile.Title;
+        if (key == null) return profile.Title;
         string index = key.Index == null ? "" : Convert.ToBase64String(key.Index);
         string data = key.Data == null ? "" : Convert.ToBase64String(key.Data);
         var passwords = profile.Passwords == null ? "" :
@@ -142,17 +165,25 @@ internal static partial class LegacyArchives
         return $"{profile.Version}/{profile.TwoDimensional}/{index}/{data}/{passwords}";
     }
 
-    private static MusicaPazIndex ParsePazIndex(DirectoryReader reader, MusicaPazProfile profile, MusicaPazKey key, long total, bool movie)
+    private static int PazMovieMode(MusicaPazProfile profile) => profile.TwoDimensional ? 3 : profile.Version > 0 ? 2 : 1;
+
+    private static MusicaPazIndex ParsePazIndex(DirectoryReader reader, MusicaPazProfile profile, MusicaPazKey key, long total,
+        bool movie, bool clearMovieIndex)
     {
         int start = profile.Version > 0 ? 32 : 0;
         if (start + 4 > reader.Length) throw new InvalidDataException("PAZ 目录标记被截断。");
         int length = PazIndexLength(reader.Dword(start), out byte xor);
         start += 4;
         Check(length >= 8 && (length & 7) == 0 && start + (long)length < reader.Length);
+        if (clearMovieIndex) Check(xor == 0 && length <= 128 * 1024);
         var data = reader.Read(start, length);
-        ApplyPazMask(data, xor, reader.Cancellation);
-        new ArchiveBlowfish(key.Index!).DecodeLittleEndianWords(data, reader.Cancellation);
+        if (!clearMovieIndex)
+        {
+            ApplyPazMask(data, xor, reader.Cancellation);
+            new ArchiveBlowfish(key.Index!).DecodeLittleEndianWords(data, reader.Cancellation);
+        }
         int count = Count(U32(data));
+        if (clearMovieIndex) Check(count <= 1024);
         int cursor = 4;
         byte[]? table = null;
         if (movie)
@@ -160,11 +191,15 @@ internal static partial class LegacyArchives
             int tableSize = profile.TwoDimensional ? 65536 : 256;
             Check(tableSize <= data.Length - cursor);
             table = data.AsSpan(cursor, tableSize).ToArray();
+            if (clearMovieIndex) Check(table.AsSpan().IndexOfAnyExcept((byte)0) < 0);
+            if (PazMovieMode(profile) != 2) table = InvertPazMovie(table);
             cursor += tableSize;
         }
         Check(count <= (data.Length - cursor) / 26);
         var members = new List<MusicaPazMember>(count);
         long firstPayload = start + (long)length;
+        long nextPayload = firstPayload;
+        var clearNames = clearMovieIndex ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
         for (int i = 0; i < count; i++)
         {
             reader.Cancellation.ThrowIfCancellationRequested();
@@ -172,7 +207,7 @@ internal static partial class LegacyArchives
             int nameSize = row.IndexOf((byte)0);
             Check(nameSize is > 0 and <= 1024 && nameSize <= row.Length - 25);
             string name = Japanese.GetString(row[..nameSize]);
-            CatalogArchives.SafeName(name);
+            string safeName = CatalogArchives.SafeName(name);
             var fields = row[(nameSize + 1)..];
             long offset = BinaryPrimitives.ReadInt64LittleEndian(fields);
             int expanded = checked((int)U32(fields[8..]));
@@ -181,10 +216,42 @@ internal static partial class LegacyArchives
             bool packed = U32(fields[20..]) != 0;
             Check(offset >= firstPayload && offset <= total && stored <= aligned && aligned <= total - offset &&
                   (movie || (aligned & 7) == 0));
+            if (clearNames != null)
+            {
+                Check(clearNames.Add(safeName) && !packed && expanded == stored && stored >= YpfArchive.MpegPackProbeSize &&
+                    aligned - stored <= 7 && offset == nextPayload &&
+                    Path.GetExtension(name).ToLowerInvariant() is ".mpg" or ".mpeg");
+                nextPayload += aligned;
+            }
             members.Add(new(name, offset, stored, aligned, expanded, packed));
             cursor += nameSize + 25;
         }
+        if (clearMovieIndex)
+            Check(nextPayload == total && data.Length - cursor < 8 && data.AsSpan(cursor).IndexOfAnyExcept((byte)0) < 0);
         return new(profile, key, xor, table, members);
+    }
+
+    private static byte[] PazRc4MovieKey(byte[] table, byte[] password) =>
+        table.Select((value, i) => (byte)(value ^ password[i % password.Length])).ToArray();
+
+    private static void VerifyPazClearMoviePayloads(DirectoryReader reader, MusicaPazIndex index, List<MusicaPazPart> parts)
+    {
+        Span<byte> header = stackalloc byte[YpfArchive.MpegPackProbeSize];
+        foreach (var member in index.Members)
+        {
+            reader.Cancellation.ThrowIfCancellationRequested();
+            int done = 0;
+            foreach (var part in PazMemberRegions(parts, member.Offset, header.Length))
+            {
+                using var input = reader.OpenCompanion(part.Path);
+                input.Position = part.Offset;
+                input.ReadExactly(header.Slice(done, (int)part.Length));
+                done += (int)part.Length;
+            }
+            byte[] password = PazMemberPhrase(index.Profile, member, audio: false, movie: true);
+            ApplyPazRc4(header, PazRc4MovieKey(index.VideoTable!, password), 0, reader.Cancellation);
+            Check(YpfArchive.IsMpegPack(header));
+        }
     }
 
     private static SourceRegion[] PazMemberRegions(List<MusicaPazPart> parts, long offset, int size)
@@ -212,7 +279,7 @@ internal static partial class LegacyArchives
         string password = "";
         if (!member.Packed && profile.Passwords != null)
         {
-            string type = Path.GetExtension(member.Name) switch
+            string type = Path.GetExtension(member.Name).ToLowerInvariant() switch
             {
                 ".png" => "png",
                 ".ogg" => "ogg",
@@ -283,25 +350,7 @@ internal static partial class LegacyArchives
                 ApplyPazRc4(bytes, phrase, skip, token);
             }
         }
-        else if (mode == 2 && bytes.Length != 0)
-        {
-            byte[] mask = new byte[Math.Min(bytes.Length, 65536)];
-            ApplyPazRc4(mask, metadata, 0, token);
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                if ((i & 0xffff) == 0) token.ThrowIfCancellationRequested();
-                bytes[i] ^= mask[i % mask.Length];
-            }
-        }
-        else if (mode is 1 or 3)
-        {
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                if ((i & 0xffff) == 0) token.ThrowIfCancellationRequested();
-                int table = mode == 1 ? 0 : (i & 0xff0000) >> 8;
-                bytes[i] = metadata[table + bytes[i]];
-            }
-        }
+        else TransformPazMovie(bytes, mode, PazMovieTable(entry, token), 0, token);
         if ((entry.Bits & 4) != 0)
         {
             var unpacked = LegacyCompression.Inflate(bytes.AsSpan(0, entry.Channels), token, entry.Expanded == 0 ? null : entry.Expanded);
@@ -310,6 +359,86 @@ internal static partial class LegacyArchives
         }
         Array.Resize(ref bytes, entry.Channels);
         return bytes;
+    }
+
+    private static byte[] PazMovieTable(Entry entry, CancellationToken token)
+    {
+        if ((entry.Bits & 3) != 2) return entry.Buffer!;
+        var mask = new byte[65536];
+        ApplyPazRc4(mask, entry.Buffer!, 0, token);
+        return mask;
+    }
+
+    private static void TransformPazMovie(Span<byte> bytes, int mode, byte[] table, int offset, CancellationToken token)
+    {
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            if ((i & 0xffff) == 0) token.ThrowIfCancellationRequested();
+            int position = offset + i;
+            bytes[i] = mode switch
+            {
+                2 => (byte)(bytes[i] ^ table[position & 0xffff]),
+                3 => table[((position & 0xff0000) >> 8) + bytes[i]],
+                _ => table[bytes[i]],
+            };
+        }
+    }
+
+    private sealed class PazMovieStream(Entry entry, CancellationToken token) : Stream
+    {
+        private readonly byte[] table = PazMovieTable(entry, token);
+        private FileStream? source;
+        private long bytesInRegion;
+        private int regionIndex, position;
+        private bool disposed;
+
+        public override bool CanRead => !disposed;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => entry.Channels;
+        public override long Position { get => position; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(buffer.Length, entry.Channels - position);
+            var bytes = buffer[..count];
+            int done = 0;
+            while (done < count)
+            {
+                if (bytesInRegion == 0)
+                {
+                    source?.Dispose();
+                    var region = entry.Regions![regionIndex++];
+                    source = File.OpenRead(region.Path);
+                    source.Position = region.Offset;
+                    bytesInRegion = region.Length;
+                }
+                int size = (int)Math.Min(bytesInRegion, count - done);
+                source!.ReadExactly(bytes.Slice(done, size));
+                done += size;
+                bytesInRegion -= size;
+            }
+            ApplyPazMask(bytes, entry.Key, token);
+            TransformPazMovie(bytes, entry.Bits & 3, table, position, token);
+            position += count;
+            return count;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            disposed = true;
+            if (disposing) source?.Dispose();
+            base.Dispose(disposing);
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static void ApplyPazRc4(Span<byte> data, ReadOnlySpan<byte> key, int skip, CancellationToken token)

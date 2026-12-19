@@ -43,8 +43,8 @@ internal static partial class LegacyArchives
             foreach(byte item in label)mask+=unchecked((sbyte)item);
             pos+=length;
             long at=r.Dword(pos)^unchecked((uint)mask),size=r.Dword(pos+4)^unchecked((uint)mask);
-            Check(at>=last && size>=9 && at<=r.Length-size);
-            r.Add(CString(label),at,size,Storage.NekoPack4Payload,OutputLength(r.Dword(at+size-4)));
+            Check(at>=14 && at<=r.Length-size);
+            r.Add(CString(label),at,size,Storage.NekoPack4Payload);
             pos+=8;
         }
     }

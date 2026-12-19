@@ -8,10 +8,7 @@ internal static partial class LegacyArchives
     {
         switch(e.Method)
         {
-            case Storage.NekoPack4Payload:
-                uint key=(uint)data.Length/8+0x22;
-                for(int i=0;i<4;i++,key<<=3)data[i]^=(byte)key;
-                return LegacyCompression.Inflate(data.AsSpan(0,data.Length-4),token,e.Expanded);
+            case Storage.NekoPack4Payload:return RestoreNekoPack4(data,token);
             case Storage.TriangleBmx:return LegacyPictures.ExpandTriangle(data.AsSpan(8),e.Expanded,token);
             case Storage.CgfPrefix:
                 byte[] framed=new byte[12+data.Length-e.Key-8];
@@ -30,6 +27,38 @@ internal static partial class LegacyArchives
                 return inflated;
             default:throw new InvalidDataException("条目的压缩方式无效");
         }
+    }
+
+    private static byte[] RestoreNekoPack4(byte[] data, CancellationToken token)
+    {
+        if (data.Length < 8) return data;
+
+        Span<byte> header = stackalloc byte[4];
+        uint key = (uint)data.Length / 8 + 0x22;
+        for (int i = 0; i < header.Length; i++, key <<= 3)
+            header[i] = (byte)(data[i] ^ key);
+
+        uint expanded = U32(data.AsSpan(data.Length - 4));
+        if (data.Length >= 12 && expanded <= LegacyCompression.MaxOutput &&
+            (header[0] & 15) == 8 && header[0] >> 4 <= 7 && (header[1] & 32) == 0 &&
+            BinaryPrimitives.ReadUInt16BigEndian(header) % 31 == 0)
+        {
+            byte[] packed = data[..^4];
+            header.CopyTo(packed);
+            try
+            {
+                byte[] unpacked = LegacyCompression.DecodeStream(packed, "zlib", expanded == 0 ? null : (int)expanded, token);
+                if (unpacked.Length == expanded) return unpacked;
+            }
+            catch (InvalidDataException)
+            {
+                // The untouched member may be a stored media file.
+            }
+        }
+
+        if (MappedOggRepair.Validate(data, token) || TrialExtractor.WholeMedia(data, token).Length > 0)
+            return data;
+        throw new InvalidDataException("NEKOPACK/4 条目未通过 zlib 或明文媒体校验。");
     }
 
     private static byte[] RestoreLeafADelta(byte[] packed,Entry e,CancellationToken token)

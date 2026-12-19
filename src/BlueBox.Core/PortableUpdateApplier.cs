@@ -361,6 +361,8 @@ public static class PortableUpdateApplier
     private static void ValidateInstallTargets(string root, IReadOnlySet<string> payloadPaths, IReadOnlyList<string> deletions,
         IReadOnlyList<string> allowedTools, CancellationToken cancellationToken)
     {
+        UpdateInstallPathPolicy.ValidateWorkerPair(payloadPaths);
+        UpdateInstallPathPolicy.ValidateWorkerPair(deletions.ToHashSet(StringComparer.OrdinalIgnoreCase));
         var targets = new HashSet<string>(payloadPaths, StringComparer.OrdinalIgnoreCase);
         foreach (string deletion in deletions)
         {

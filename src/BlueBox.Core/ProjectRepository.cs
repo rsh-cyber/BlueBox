@@ -4,20 +4,88 @@ using System.Text;
 using System.Text.Json;
 namespace BlueBox.Core;
 
-public static class ProjectRepository
+public static partial class ProjectRepository
 {
     private static readonly ConditionalWeakTable<ProjectSession, ScriptAudioProof.PreviewCache> AudioPreviews = new();
     private static readonly StringComparer PathNames = StringComparer.OrdinalIgnoreCase;
 
-    private enum OpenMode { Strict, Browse, Output }
+    private enum OpenMode { Strict, Browse, Output, VoiceAlignment, PatchAssets }
 
     private static string Str(JsonElement e, string name, string fallback = "") =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? fallback : fallback;
     private static int Num(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : 0;
 
-    public static ProjectSession Open(string folder, CancellationToken token = default) => Open(folder, OpenMode.Strict, token);
+    public static ProjectSession Open(string folder, CancellationToken token = default)
+    {
+        string root = Path.GetFullPath(folder);
+        if (File.Exists(root)) root = Path.GetDirectoryName(root)!;
+        using var guard = ProjectMutationGate.Enter(root, token);
+        return Open(root, OpenMode.Strict, token);
+    }
 
-    public static ProjectSession OpenForBrowse(string folder, CancellationToken token = default)
+    internal static ProjectSession OpenForDiagnostics(string folder, CancellationToken token, DiagnosticTimings? metrics) =>
+        Open(folder, OpenMode.Strict, token, diagnosis: true, metrics: metrics);
+
+    public static ProjectDocument ReadLibraryHeader(string folder)
+    {
+        var header = AgentCommands.TryReadWorkspaceProject(AgentPaths.Input(folder, directory: true));
+        if (header == null || header.Imported)
+            throw new InvalidDataException("请选择含有效 bluebox.project.json 的蓝匣原生项目。");
+        return header;
+    }
+
+    public static ProjectSession OpenLibraryRecord(RecentProject record, CancellationToken token = default)
+    {
+        string root = AgentPaths.Input(record.Root, directory: true);
+        if (record.ProjectId == null && record.IndexRoot == null &&
+            !File.Exists(Path.Combine(root, CoExtractionPatchSnapshots.ProjectIndex)) &&
+            record.Availability(true, null) == "loose-results")
+            return OpenForBrowse(root, token);
+
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+        wait.CancelAfter(TimeSpan.FromSeconds(15));
+        IDisposable lease;
+        try { lease = ProjectMutationGate.Enter(root, wait.Token); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { throw new IOException("项目正在更新，请稍后重试。"); }
+        using (lease)
+        {
+            if (record.IndexRoot != null)
+                return OpenLibraryProject(root, record.IndexRoot, record.ProjectId, token);
+            var header = AgentCommands.TryReadWorkspaceProject(root);
+            if (header == null || record.Availability(true, header) != "ready")
+                throw new InvalidDataException("请核对项目索引和资源库记录，必要时重新定位。");
+            return Open(root, OpenMode.Browse, token);
+        }
+    }
+
+    // Callers hold the project mutex until any corresponding settings update is committed.
+    internal static ProjectSession OpenLibraryProject(string root, string? indexRoot = null,
+        string? expectedId = null, CancellationToken token = default)
+    {
+        var header = ReadLibraryHeader(root);
+        if (expectedId != null && header.ProjectId != expectedId)
+            throw new InvalidDataException("目标目录的项目 ID 与原记录不同，请核对选中的项目。");
+        if (indexRoot != null && !Path.IsPathFullyQualified(indexRoot))
+            throw new InvalidDataException("原项目目录无效。");
+        ProjectMutationGate.VerifyNoPendingTransaction(root);
+        AgentPaths.CheckProjectTree(root, token);
+        var session = Open(root, OpenMode.Browse, token, indexRoot ?? root);
+        if (session.Document.ProjectId != header.ProjectId || session.Assets.Count != header.AssetCount ||
+            session.Lines.Count != header.DialogueCount || session.Lines.Count == 0 && session.Assets.Count == 0 ||
+            !CoverageSummary.HasOutput(session))
+            throw new InvalidDataException("项目索引不完整或只有诊断信息，请先检查提取结果。");
+        return session;
+    }
+
+    public static ProjectSession OpenForBrowse(string folder, CancellationToken token = default) =>
+        OpenForBrowse(folder, token, OpenMode.Browse);
+
+    // Private preview only. Lines may be empty by design. The writer always reopens the full session.
+    internal static ProjectSession OpenPatchAssets(string folder, CancellationToken token) =>
+        OpenForBrowse(folder, token, OpenMode.PatchAssets);
+
+    private static ProjectSession OpenForBrowse(string folder, CancellationToken token, OpenMode mode)
     {
         string root = Path.GetFullPath(folder);
         if (File.Exists(root)) root = Path.GetDirectoryName(root)!;
@@ -28,27 +96,72 @@ public static class ProjectRepository
         try { lease = ProjectMutationGate.Enter(root, wait.Token); }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { throw new IOException("项目仍在由其他任务更新，请稍后刷新。"); }
-        using (lease) return Open(root, OpenMode.Browse, token);
+        using (lease) return Open(root, mode, token);
     }
 
-    public static ProjectSession OpenForOutput(string folder, CancellationToken token = default)
+    public static ProjectSession OpenForOutput(string folder, CancellationToken token = default) =>
+        OpenVerifiedLinks(folder, OpenMode.Output, token);
+
+    // Output validation can remove stale voices or invalidate source-bound readings. Retain only
+    // fields that the validators can change, and only until validation completes.
+    internal static ProjectSession OpenForPatch(string folder, CancellationToken token, out bool unchanged)
     {
-        var project = Open(folder, OpenMode.Output, token);
+        Func<bool>? stillCurrent = null;
+        void Capture(ProjectSession session)
+        {
+            bool checkNames = session.Document.ScriptMessageSources is { Count: > 0 };
+            bool checkReadings = checkNames || session.Document.Engine == SiglusGame.Engine;
+            bool bruns = File.Exists(Path.Combine(folder, "诊断", BrunsVoiceCandidates.ReportName));
+            var tracked = session.Lines.Where(row => bruns || checkNames || row.ExternalSpeaker != null ||
+                row.VoicePaths.Count != 0 || row.ExternalVoiceAssetId != null || row.ScriptVoiceCandidateId != null ||
+                (checkReadings && row.PatchReadings != null))
+                .Select(row => new
+                {
+                    Row = row, Paths = row.VoicePaths.ToArray(), row.VoiceStatus, row.VoiceName, row.VoiceEvidence,
+                    row.CandidateAssetId, row.Speaker, row.SpeakerEvidence, row.SpeakerBindingStatus,
+                    row.Kind, row.Original, row.NativeSectionEvidence,
+                    Readings = checkReadings ? row.PatchReadings?.ToArray() : null
+                }).ToArray();
+            stillCurrent = () => tracked.All(t => t.Paths.SequenceEqual(t.Row.VoicePaths) &&
+                t.VoiceStatus == t.Row.VoiceStatus && t.VoiceName == t.Row.VoiceName && t.VoiceEvidence == t.Row.VoiceEvidence &&
+                t.CandidateAssetId == t.Row.CandidateAssetId && t.Speaker == t.Row.Speaker &&
+                t.SpeakerEvidence == t.Row.SpeakerEvidence && t.SpeakerBindingStatus == t.Row.SpeakerBindingStatus &&
+                t.Kind == t.Row.Kind && t.Original == t.Row.Original && t.NativeSectionEvidence == t.Row.NativeSectionEvidence &&
+                (t.Readings == null || t.Readings.SequenceEqual(t.Row.PatchReadings!)));
+        }
+
+        var project = Open(folder, OpenMode.Output, token, captureIndex: Capture);
+        RecheckOutputLinks(project, token);
+        unchanged = stillCurrent?.Invoke() == true;
+        return project;
+    }
+
+    internal static ProjectSession OpenForVoiceAlignment(string folder, CancellationToken token) =>
+        OpenVerifiedLinks(folder, OpenMode.VoiceAlignment, token);
+
+    private static ProjectSession OpenVerifiedLinks(string folder, OpenMode mode, CancellationToken token)
+    {
+        var project = Open(folder, mode, token);
         RecheckOutputLinks(project, token);
         return project;
     }
 
-    private static ProjectSession Open(string folder, OpenMode mode, CancellationToken token)
+    private static ProjectSession Open(string folder, OpenMode mode, CancellationToken token, string? indexRoot = null,
+        bool diagnosis = false, DiagnosticTimings? metrics = null, Action<ProjectSession>? captureIndex = null)
     {
         token.ThrowIfCancellationRequested();
-        bool browse = mode == OpenMode.Browse;
-        bool output = mode == OpenMode.Output;
+        bool browse = mode is OpenMode.Browse or OpenMode.PatchAssets;
+        bool output = mode is OpenMode.Output or OpenMode.VoiceAlignment;
+        bool verifyStaticScripts = mode != OpenMode.VoiceAlignment;
         folder = Path.GetFullPath(folder);
         if (File.Exists(folder)) folder = Path.GetDirectoryName(folder)!;
+        if (ProjectCgJournal.Pending(folder))
+            throw new InvalidDataException("项目有未完成的 CG 续合事务，请重新打开项目后重试。");
         var path = Path.Combine(folder, "bluebox.project.json");
         if (!File.Exists(path))
         {
             var imported = Import(folder, token);
+            metrics?.IndexComplete(folder);
             if (browse)
             {
                 imported.BrowseIndex = new(imported);
@@ -59,6 +172,24 @@ public static class ProjectRepository
         var document = DataJson.Load<ProjectDocument>(path);
         if (document.SchemaVersion != 1) throw new InvalidDataException("项目版本不受支持。");
         var session = new ProjectSession { Root = folder, Document = document };
+        string BrowsePath(string value)
+        {
+            if (indexRoot == null) return value;
+            if (!Path.IsPathFullyQualified(value))
+                throw new InvalidDataException("项目路径不是绝对路径，无法安全定位。");
+            string resolved;
+            if (SafeFiles.Within(value, folder)) resolved = Path.GetFullPath(value);
+            else
+            {
+                if (!SafeFiles.Within(value, indexRoot))
+                    throw new InvalidDataException("原有索引引用了项目外路径，无法安全定位。");
+                resolved = SafeFiles.Child(folder, Path.GetRelativePath(indexRoot, value));
+                session.BrowseIndexRoot = indexRoot;
+            }
+            SafeFiles.CheckProjectPath(folder, resolved);
+            if (!File.Exists(resolved)) throw new InvalidDataException("新目录中的项目文件不完整，请核对资源和预览。");
+            return resolved;
+        }
         bool siglus = document.Engine == SiglusGame.Engine;
         var index = Path.Combine(folder, "assets.jsonl");
         if (File.Exists(index))
@@ -71,6 +202,11 @@ public static class ProjectRepository
                 try
                 {
                     var asset = JsonSerializer.Deserialize<AssetRecord>(lines.Current, DataJson.Options) ?? throw new JsonException();
+                    if (indexRoot != null)
+                    {
+                        asset.RawPath = BrowsePath(asset.RawPath);
+                        if (asset.PreviewPath.Length > 0) asset.PreviewPath = BrowsePath(asset.PreviewPath);
+                    }
                     if (!SafeFiles.Within(asset.RawPath, folder) ||
                         (asset.PreviewPath.Length > 0 && !SafeFiles.Within(asset.PreviewPath, folder)))
                         throw new InvalidDataException("项目资源路径超出结果目录。");
@@ -84,24 +220,45 @@ public static class ProjectRepository
                 }
                 catch (JsonException)
                 {
-                    if (lines.MoveNext()) throw;
+                    if (indexRoot != null || lines.MoveNext()) throw;
                     document.Notes.Add("中断留下的索引尾行已忽略，继续时将重做该条目。");
                     break;
                 }
             }
         }
         var text = Path.Combine(folder, "文本", "台词与原语音.jsonl");
+        if (mode == OpenMode.PatchAssets && !siglus && document.ScriptMessageSources is not { Count: > 0 } &&
+            !File.Exists(Path.Combine(folder, "诊断", BrunsVoiceCandidates.ReportName)) &&
+            CurrentDialogueIndex(document, text, token))
+            return session;
         bool verifiedSiglusIndex = File.Exists(text) && ReadDialogueIndex(session, text, siglus, token);
+        captureIndex?.Invoke(session);
+        if (mode == OpenMode.PatchAssets) document.DialogueCount = session.Lines.Count;
+        metrics?.IndexComplete(folder);
+        if (indexRoot != null)
+        {
+            foreach (var line in session.Lines)
+            {
+                token.ThrowIfCancellationRequested();
+                for (int i = 0; i < line.VoicePaths.Count; i++)
+                    line.VoicePaths[i] = BrowsePath(line.VoicePaths[i]);
+            }
+            // This is only the in-memory view. Editing an index that still contains old absolute paths is unsafe.
+            if (session.BrowseIndexRoot != null) session.Document.Imported = true;
+        }
         var browseIndex = browse ? new BrowseProjectIndex(session) : null;
         session.BrowseIndex = browseIndex;
         RememberNativePathsWithoutHashes(session);
-        var staticEvidence = document.ScriptMessageSources is { Count: > 0 } || siglus
-            || (browse && document.ScriptResourceUses is { Count: > 0 } && StaticScenarioFiles.Profile(session) != null)
+        // Alignment checks audio links here and reserves script reads for its bounded scanner.
+        var staticEvidence = verifyStaticScripts && (document.ScriptMessageSources is { Count: > 0 } || siglus
+            || (browse && document.ScriptResourceUses is { Count: > 0 } && StaticScenarioFiles.Profile(session) != null))
             ? new StaticScenarioEvidence(session, token) : null;
         if (browseIndex != null) browseIndex.ScenarioEvidence = staticEvidence;
         if (siglus) staticEvidence?.RecheckSiglusReadings(verifiedSiglusIndex);
+        if (siglus && !verifyStaticScripts && !verifiedSiglusIndex && session.Lines.Count > 0)
+            throw new InvalidDataException("Siglus 台词索引指纹未通过核验，无法试配语音。");
         var proof = new ScriptAudioProof(folder, token);
-        proof.RecheckNativeLinks(session, staticEvidence, browseIndex);
+        proof.RecheckNativeLinks(session, staticEvidence, browseIndex, verifyStaticSource: verifyStaticScripts);
         staticEvidence?.RecheckMessageNames();
         var existence = new Dictionary<string, bool>(PathNames);
         bool AudioExists(string path)
@@ -135,11 +292,60 @@ public static class ProjectRepository
         {
             BrunsVoiceCandidates.Apply(session, DataJson.Load<List<VoiceCandidate>>(candidates),
                 available: output ? static _ => true : null);
-            if (output) proof.RecheckNativeLinks(session, staticEvidence);
+            if (output) proof.RecheckNativeLinks(session, staticEvidence, verifyStaticSource: verifyStaticScripts);
         }
-        if (document.CoExtraction != null) CoExtractionProject.RecheckExternalClaims(session, browse, token);
+        if (document.CoExtraction != null || !verifyStaticScripts)
+            CoExtractionProject.RecheckExternalClaims(session, browse, token, diagnosis, metrics);
+        metrics?.AudioComplete();
         browseIndex?.MarkPending(token);
         return session;
+    }
+
+    // Use only a complete, fingerprinted index. Legacy or edited files must still go through the
+    // ordinary reader, including its normal exceptions for malformed rows and null records.
+    private static bool CurrentDialogueIndex(ProjectDocument document, string path, CancellationToken token)
+    {
+        if (!File.Exists(path)) return document.DialogueCount == 0;
+        if (document.DialogueCount < 0 || !CoExtractionPatchSnapshots.IsDigest(document.DialogueHash)) return false;
+        var fields = DataJson.Options.GetTypeInfo(typeof(DialogueLine)).Properties
+            .Where(p => p.Set != null).ToDictionary(p => p.Name, p => p.PropertyType, StringComparer.OrdinalIgnoreCase);
+        using var input = File.OpenRead(path);
+        using var sha = SHA256.Create();
+        using var hashing = new CryptoStream(input, sha, CryptoStreamMode.Read);
+        using var reader = new StreamReader(hashing, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 65536);
+        int count = 0;
+        while (reader.ReadLine() is { } row)
+        {
+            token.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(row)) continue;
+            if (++count > document.DialogueCount) return false;
+            // A matching hash alone cannot validate field types. Check simple values directly.
+            // Complex claims use the same converters as the reader, without building a second session.
+            try
+            {
+                using var parsed = JsonDocument.Parse(row);
+                if (parsed.RootElement.ValueKind != JsonValueKind.Object) return false;
+                foreach (var property in parsed.RootElement.EnumerateObject())
+                {
+                    if (!fields.TryGetValue(property.Name, out var type)) continue;
+                    var value = property.Value;
+                    if (type == typeof(string) && value.ValueKind == JsonValueKind.String) continue;
+                    if (type == typeof(int) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out _)) continue;
+                    if (type == typeof(bool) && value.ValueKind is JsonValueKind.True or JsonValueKind.False) continue;
+                    if (value.ValueKind == JsonValueKind.Null) return false;
+                    if (type == typeof(List<string>) && value.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in value.EnumerateArray())
+                            if (item.ValueKind != JsonValueKind.String) return false;
+                        continue;
+                    }
+                    _ = value.Deserialize(type, DataJson.Options);
+                }
+            }
+            catch (JsonException) { return false; }
+        }
+        token.ThrowIfCancellationRequested();
+        return count == document.DialogueCount && sha.Hash is { } digest && document.DialogueHash == Convert.ToHexString(digest);
     }
 
     private static bool ReadDialogueIndex(ProjectSession session, string path, bool siglus, CancellationToken token)
@@ -386,12 +592,15 @@ public static class ProjectRepository
         }
     }
 
-    internal static void WriteAssetIndex(ProjectSession project){
+    internal static void WriteAssetIndex(ProjectSession project, CoCommitIo? io = null){
         string index=SafeFiles.Child(project.Root,"assets.jsonl");ProjectOrganizer.CheckPath(project.Root,index);
         SafeFiles.WriteReplacement(index, output => {
             using var writer = new StreamWriter(output, leaveOpen: true);
             foreach (var asset in project.Assets)
+            {
                 writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(asset, DataJson.LineOptions));
+                io?.Advance();
+            }
         });
     }
 }
@@ -432,7 +641,8 @@ internal sealed class BrowseProjectIndex(ProjectSession project)
             token.ThrowIfCancellationRequested();
             bool hadPaths = line.VoicePaths.Count > 0;
             bool native = ScriptAudioProof.IsNativeVoice(line);
-            line.VoicePaths.RemoveAll(path => !Available(path, native));
+            if (line.VoicePaths.RemoveAll(path => !Available(path, native)) > 0 && line.AdditionalVoiceTracks != null)
+                line.VoicePaths.Clear();
             if (line.VoicePaths.Count > 0)
             {
                 line.VoiceProofPending = true;

@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 
 namespace BlueBox.Core;
 
-public static class Xp3Archive
+public static partial class Xp3Archive
 {
     internal const string VirtualBoxExternalLayout = "enigma-virtual-box-external-xp3";
     private const int MaxIndexBytes = 64 * 1024 * 1024;
@@ -14,8 +14,14 @@ public static class Xp3Archive
     private const int MaxDecodedBytes = 256 * 1024 * 1024;
     private static ReadOnlySpan<byte> Signature => [0x58,0x50,0x33,13,10,32,10,26,0x8b,0x67,1];
     private static readonly Encoding FileNameEncoding = new UnicodeEncoding(false, false, true);
-    private sealed record Segment(bool Packed, long Position, long Plain, long Stored);
-    private sealed record Entry(string Name, uint Hash, long Plain, long Stored, Segment[] Segments, bool Mapped=false, bool SegmentChecksumsOnly=false, bool Protected=false);
+    internal sealed record Segment(bool Packed, long Position, long Plain, long Stored);
+    internal sealed record Entry(string Name, uint Hash, long Plain, long Stored, Segment[] Segments, bool Mapped=false,
+        bool SegmentChecksumsOnly=false, bool Protected=false, string? StoredName=null, ulong? HxId=null, ulong? HxKey=null,
+        bool ModernIndex=false, byte[]? RhapsodyNameField=null)
+    {
+        public Xp3EntryContext Context => new(Name, StoredName ?? Name, Hash, Plain, Segments.FirstOrDefault()?.Position ?? 0,
+            HxId, HxKey, Protected, Segments.Length);
+    }
     public sealed record ProbeReport(int DirectoryEntries,int ContentEntries,int RejectedEntries,int PlaceholderEntries,
         int MappedEntries,int Sampled,int Verified,int VerifiedContent,bool HasNameMap,string Warning)
     {
@@ -23,18 +29,21 @@ public static class Xp3Archive
         internal int DeferredContentSamples { get; init; }
         public Xp3ProtectionCoverage? Protection { get; init; }
     }
-    private readonly record struct ProfileSelection(IXp3PayloadProfile? Profile, int Samples, int Matches, int RunnerUp);
+    private readonly record struct ProfileSelection(IXp3PayloadProfile? Profile, int Samples, int Matches, int RunnerUp,
+        IReadOnlyList<Entry>? Proofs = null);
     private sealed record NameMapping(string Name,uint Hash);
-    private sealed class PayloadProbeBudget
+    private sealed class PayloadProbeBudget(long maximum = MaxProbePayloadBytes)
     {
-        private long remaining = MaxProbePayloadBytes;
+        private long remaining = maximum;
+
+        public static long Cost(Entry entry) =>
+            Math.Max(entry.Plain, entry.Stored + 4L * entry.Segments.Count(segment => segment.Packed));
 
         public bool TryReserve(Entry entry)
         {
             if (Math.Max(entry.Plain, entry.Stored) > remaining) return false;
             // Inflate reads each trailer separately from its compressed stream.
-            long inputBytes = entry.Stored + 4L * entry.Segments.Count(segment => segment.Packed);
-            long bytes = Math.Max(entry.Plain, inputBytes);
+            long bytes = Cost(entry);
             if (bytes > remaining) return false;
             remaining -= bytes;
             return true;
@@ -46,10 +55,18 @@ public static class Xp3Archive
         public readonly List<Entry> Entries = [];
         public readonly List<string> Details = [];
         public readonly Dictionary<string,NameMapping?> Maps=new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<uint,NameMapping?>? InlineYuzuNames;
         public int Rejected,Placeholders;
+        public int DeferredDirectoryEntries,DeferredContentEntries;
         public bool NameMap, ShadowedBootstrap;
         public long Origin;
         public string? VirtualMember;
+        public string MappingFamily = "hnfn";
+        public string? IndexDiagnostic;
+        public Dictionary<string, int>? UnresolvedIndex;
+        public List<string>? UnresolvedIndexSample;
+        public ProfileSelection Selection;
+        public Xp3CxCatalog.Snapshot? Catalog;
         public void Reject(string reason)
         {
             Rejected++;
@@ -59,7 +76,8 @@ public static class Xp3Archive
             VirtualMember == null ? "" : $"Enigma Virtual Box 外置包成员 {VirtualMember}，物理偏移 {Origin}",
             Rejected == 0 ? "" : $"跳过 {Rejected} 个无效或无法映射的条目（{string.Join("；", Details)}）",
             Placeholders == 0 ? "" : $"识别到 {Placeholders} 个归档提示占位",
-            NameMap ? $"hnfn 已核对 {Entries.Count(e=>e.Mapped)} 个原名" : "",
+            NameMap ? $"{MappingFamily} 已核对 {Entries.Count(e=>e.Mapped)} 个原名" : "",
+            IndexDiagnostic ?? "",
             ShadowedBootstrap ? "封包同时包含明文与名称映射的 startup.tjs，后者单独保存在 __xp3_mapped__ 目录" : ""
         }.Where(s => s.Length > 0));
     }
@@ -76,21 +94,26 @@ public static class Xp3Archive
     internal static ProbeReport Inspect(string path,long origin,Xp3CxCatalog.Snapshot profiles,CancellationToken token=default) =>
         InspectCore(path,origin,profiles,token);
 
-    private static ProbeReport InspectCore(string path,long origin,Xp3CxCatalog.Snapshot? profiles,CancellationToken token)
+    private static ProbeReport InspectCore(string path,long origin,Xp3CxCatalog.Snapshot? profiles,CancellationToken token,
+        EditionProbe? edition=null)
     {
         try
         {
             using var input=File.OpenRead(path);
-            var directory=ReadDirectory(input,path,origin,token);
-            var entries=directory.Entries;
             var budget = new PayloadProbeBudget();
-            var protectedTypes=ProtectedTypes(entries);
-            var selection=default(ProfileSelection);
-            if(protectedTypes.Count>0)
+            var directory=ReadDirectory(input,path,origin,token,profiles,budget,edition);
+            var entries=directory.Entries;
+            profiles=directory.Catalog ?? profiles;
+            var selection=directory.Selection;
+            if(selection.Profile==null)
             {
-                profiles??=Xp3CxCatalog.Load(token);
-                selection=SelectProfile(input,entries,profiles.Profiles,token,budget);
+                var ordinary=OrdinaryCatalog(directory,path,profiles,token);
+                if(ordinary!=null){
+                    profiles=ordinary;
+                    selection=SelectProfile(input,directory,ordinary,path,token,budget);
+                }
             }
+            var protectedTypes=directory.UnresolvedIndex ?? ProtectedTypes(entries);
             var profile=selection.Profile;
             // Represent resource families separately so bootstrap files and small configuration files do not dominate the probe.
             var eligible=entries.Where(e=>e.Plain is >0 and <=2*1024*1024 && e.Stored<=4*1024*1024).ToArray();
@@ -99,17 +122,20 @@ public static class Xp3Archive
             if(eligible.Length==0)eligible=entries.OrderBy(e=>e.Plain).Take(1).ToArray();
             if (eligible.All(e => IsBootstrap(e.Name)) && entries.Where(e => !IsBootstrap(e.Name)).MinBy(e => e.Plain) is { } fallbackContent)
                 eligible = [.. eligible, fallbackContent];
-            var chosen=new List<Entry>();
+            var chosen=selection.Proofs?.Take(8).ToList()??new List<Entry>();
             var startup=eligible.FirstOrDefault(e=>IsBootstrap(e.Name));
             var content=eligible.Where(e=>!IsBootstrap(e.Name)).ToArray();
             int cap=startup==null?8:7;
             foreach(var group in content.GroupBy(e=>Path.GetExtension(e.Name),StringComparer.OrdinalIgnoreCase)
-                    .OrderByDescending(g=>g.Count()).Take(cap))chosen.Add(group.First());
+                    .OrderByDescending(g=>g.Count()).Take(cap)){
+                if(chosen.Count>=cap)break;
+                if(!chosen.Contains(group.First()))chosen.Add(group.First());
+            }
             int slots=cap-chosen.Count;
             var more=content.Where(e=>!chosen.Contains(e)).ToArray();
             int extra=Math.Min(slots,more.Length);
             for(int k=0;k<extra;k++)chosen.Add(more[extra==1?more.Length/2:(int)((long)k*(more.Length-1)/(extra-1))]);
-            if(startup!=null)chosen.Add(startup);
+            if(startup!=null && !chosen.Contains(startup) && chosen.Count<8)chosen.Add(startup);
             int sampled=0,deferred=0,deferredContent=0,verified=0,verifiedContent=0,cx=0,protectedPassed=0,protectedFailed=0;
             void Defer(Entry entry)
             {
@@ -121,6 +147,13 @@ public static class Xp3Archive
             var pngReferences=new MappedPngRepair.References();
             foreach(var e in chosen){
                 token.ThrowIfCancellationRequested();
+                if(selection.Proofs?.Contains(e)==true)
+                {
+                    sampled++;verified++;
+                    if(e.Protected)protectedPassed++;
+                    if(!IsBootstrap(e.Name))verifiedContent++;
+                    continue;
+                }
                 if (!budget.TryReserve(e))
                 {
                     Defer(e);
@@ -143,19 +176,28 @@ public static class Xp3Archive
                     if(failures.Count<3)failures.Add(e.Name+"："+ex.Message);
                 }
             }
-            int contentCount=entries.Count(e=>!IsBootstrap(e.Name));
-            string message=$"目录 {entries.Count} 项，抽验 {verified}/{sampled} 项，其中主体资源通过 {verifiedContent} 项";
+            int directoryCount=Math.Max(entries.Count,directory.DeferredDirectoryEntries);
+            int contentCount=Math.Max(entries.Count(e=>!IsBootstrap(e.Name)),directory.DeferredContentEntries);
+            if(directory.DeferredContentEntries>0)deferredContent++;
+            string message=$"目录 {directoryCount} 项，抽验 {verified}/{sampled} 项，其中主体资源通过 {verifiedContent} 项";
             if(deferred>0)message+=$"；{deferred} 项超出载荷抽验预算，提取时校验";
             if(failures.Count>0)message+="；抽验失败："+string.Join("；",failures);
             if(profile!=null)message+="；作品配置目录交叉试读命中 "+profile.Label;
             if(cx>0)message+=$"；{cx} 项通过 Cx 204/2F9 载荷校验";
             if(directory.Summary.Length>0)message+="；"+directory.Summary;
             if(contentCount>0 && verifiedContent==0 && deferredContent==0)message+="；主体资源抽验尚未通过";
-            var protection=MakeProtection(protectedTypes,selection,profiles?.Diagnostics??[],null);
-            if(protection is { Status:"profile-unverified" } && protectedPassed>0 && protectedFailed==0)
+            var protection=MakeProtection(protectedTypes,directory.UnresolvedIndex==null?selection:directory.Selection,
+                profiles?.Diagnostics??[],null);
+            if(protection is { Status:"profile-unverified" } && directory.UnresolvedIndex==null && protectedPassed>0 && protectedFailed==0)
                 protection=protection with { Status="sampled-payloads-verified" };
             if(protection?.Status=="profile-unverified")message+="；受保护条目尚缺通过校验的配置";
-            return new(entries.Count,contentCount,directory.Rejected,directory.Placeholders,entries.Count(e=>e.Mapped),
+            if(edition!=null)
+            {
+                edition.Completed=true;
+                edition.ProtectedPassed=protectedPassed;
+                edition.MappedCx=cx>0;
+            }
+            return new(directoryCount,contentCount,directory.Rejected,directory.Placeholders,entries.Count(e=>e.Mapped),
                 sampled,verified,verifiedContent,directory.NameMap,message)
                 {ArchiveOrigin=directory.Origin,Protection=protection,DeferredContentSamples=deferredContent};
         }
@@ -179,7 +221,10 @@ public static class Xp3Archive
     public static IReadOnlyList<string> MappedNames(string path,long origin,CancellationToken token=default)
     {
         using var input=File.OpenRead(path);
-        return ReadDirectory(input,path,origin,token).Entries.Where(e=>e.Mapped).Select(e=>e.Name).ToArray();
+        var directory=ReadDirectory(input,path,origin,token);
+        if(directory.Selection.Profile==null && ClassicNameCatalog(directory,path,directory.Catalog,token) is {} catalog)
+            SelectProfile(input,directory,catalog,path,token);
+        return directory.Entries.Where(e=>e.Mapped).Select(e=>e.Name).ToArray();
     }
 
     internal sealed record DirectoryInventory(long Bytes,int Entries,int Rejected,int Placeholders,int Mapped,
@@ -189,6 +234,8 @@ public static class Xp3Archive
     {
         using var input=File.OpenRead(path);
         var directory=ReadDirectory(input,path,0,token);
+        if(directory.Selection.Profile==null && ClassicNameCatalog(directory,path,directory.Catalog,token) is {} catalog)
+            SelectProfile(input,directory,catalog,path,token);
         var counts=new Dictionary<string,int>(StringComparer.Ordinal);
         foreach(var entry in directory.Entries)
         {
@@ -201,31 +248,46 @@ public static class Xp3Archive
 
     internal static IEnumerable<ResourceSlice> Read(string path,long origin,List<string> warnings,CancellationToken token,
         Action<string,string,string>? rejectedEntry=null,Xp3CxCatalog.Snapshot? profiles=null,
-        Action<string,Xp3ProtectionCoverage>? reportProtection=null)
+        Action<string,Xp3ProtectionCoverage>? reportProtection=null,Action<string,string>? archiveError=null,
+        MediaAudit? mediaAudit=null)
     {
         using var input=File.OpenRead(path);
         DirectoryData? directory=null;
-        try {directory=ReadDirectory(input,path,origin,token);}
-        catch(Exception ex) when(IsFormatError(ex)){warnings.Add(Path.GetFileName(path)+"："+ex.Message);}
-        if(directory==null)yield break;
-        if(directory.Summary.Length>0)warnings.Add(Path.GetFileName(path)+"："+directory.Summary);
-        var protectedTypes=ProtectedTypes(directory.Entries);
-        var selection=default(ProfileSelection);
-        if(protectedTypes.Count>0)
-        {
-            profiles??=Xp3CxCatalog.Load(token);
-            selection=SelectProfile(input,directory.Entries,profiles.Profiles,token);
+        try {directory=ReadDirectory(input,path,origin,token,profiles,new(MaxDecodedBytes));}
+        catch(Exception ex) when(IsFormatError(ex)){
+            archiveError?.Invoke(path,ex.Message);
+            warnings.Add(Path.GetFileName(path)+"："+ex.Message);
         }
+        if(directory==null)yield break;
+        profiles=directory.Catalog ?? profiles;
+        var selection=directory.Selection;
+        if(selection.Profile==null)
+        {
+            var ordinary=OrdinaryCatalog(directory,path,profiles,token);
+            if(ordinary!=null){
+                profiles=ordinary;
+                selection=SelectProfile(input,directory,ordinary,path,token);
+            }
+        }
+        if(directory.Summary.Length>0)warnings.Add(Path.GetFileName(path)+"："+directory.Summary);
+        var protectedTypes=directory.UnresolvedIndex ?? ProtectedTypes(directory.Entries);
         var profile=selection.Profile;
         if(profile!=null)warnings.Add(Path.GetFileName(path)+"："+profile.Label+" 已通过独立条目校验");
-        var unresolved=new Dictionary<string,int>(StringComparer.Ordinal);
+        var unresolved=directory.UnresolvedIndex!=null
+            ? new Dictionary<string,int>(directory.UnresolvedIndex,StringComparer.Ordinal)
+            : new Dictionary<string,int>(StringComparer.Ordinal);
+        var unresolvedSample=directory.UnresolvedIndexSample ?? new List<string>();
         int failed=0;
         var references=new MappedOggRepair.References();
         var pngReferences=new MappedPngRepair.References();
         var deferred=new List<(Entry Entry,int Generation,string Reason)>();
         void Report(Entry e,string reason){
             rejectedEntry?.Invoke(path,e.Name,reason);
-            if(e.Protected)CountExtension(unresolved,e.Name);
+            if(e.Protected)
+            {
+                CountExtension(unresolved,e.Name);
+                if(unresolvedSample.Count<PackageCoverage.NameSampleLimit)unresolvedSample.Add(e.Name);
+            }
             if(++failed<=12)warnings.Add(Path.GetFileName(path)+"/"+e.Name+"："+reason);
         }
         ResourceSlice? TryEntry(Entry e,out string reason){
@@ -238,13 +300,20 @@ public static class Xp3Archive
             }
             catch(Exception ex) when(IsFormatError(ex)){reason=ex.Message;return null;}
         }
+        int memberNumber = 0;
         foreach(var entry in directory.Entries){
             token.ThrowIfCancellationRequested();
+            memberNumber++;
             var slice=TryEntry(entry,out var reason);
             if(slice!=null)yield return slice;
             else if(entry.Mapped && entry.Name.EndsWith(".ogg",StringComparison.OrdinalIgnoreCase))
                 deferred.Add((entry,references.Count,reason));
-            else Report(entry,reason);
+            else
+            {
+                Report(entry,reason);
+                mediaAudit?.Observe(path,memberNumber,entry.Name,entry.Stored,entry.Plain,entry.Hash,reason,
+                    () => ReadSegments(input,entry,token),token);
+            }
         }
         // If the encoder setup was first verified later in the same archive, retry earlier clips once.
         foreach(var item in deferred){
@@ -253,8 +322,10 @@ public static class Xp3Archive
             if(slice!=null)yield return slice;else Report(item.Entry,reason);
         }
         if(failed>12)warnings.Add($"{Path.GetFileName(path)}：共 {failed} 项未通过载荷校验，已列举前 12 项");
-        if(MakeProtection(protectedTypes,selection,profiles?.Diagnostics??[],unresolved) is {} protection)
-            reportProtection?.Invoke(path,protection);
+        if(MakeProtection(protectedTypes,directory.UnresolvedIndex==null?selection:directory.Selection,
+            profiles?.Diagnostics??[],unresolved) is {} protection)
+            reportProtection?.Invoke(path,protection with
+                {UnverifiedSample=unresolvedSample.Count==0?null:unresolvedSample.ToArray()});
     }
 
     private static Dictionary<string,int> ProtectedTypes(IEnumerable<Entry> entries)
@@ -273,7 +344,7 @@ public static class Xp3Archive
     }
 
     private static Xp3ProtectionCoverage? MakeProtection(Dictionary<string,int> protectedTypes,ProfileSelection selection,
-        string[] diagnostics,Dictionary<string,int>? unresolved) => protectedTypes.Count==0?null:
+        string[] diagnostics,Dictionary<string,int>? unresolved) => protectedTypes.Count==0 && selection.Profile==null?null:
         new(protectedTypes.Values.Sum(),protectedTypes,
             selection.Profile!=null?"profile-verified":unresolved is { Count:0 }?"payloads-verified":"profile-unverified",
             selection.Profile?.Label,selection.Samples,selection.Matches,selection.RunnerUp,unresolved,diagnostics);
@@ -297,7 +368,9 @@ public static class Xp3Archive
         return origin+relative;
     }
 
-    private static DirectoryData ReadDirectory(FileStream input,string path,long origin,CancellationToken token)
+    private static DirectoryData ReadDirectory(FileStream input,string path,long origin,CancellationToken token,
+        Xp3CxCatalog.Snapshot? profiles=null,PayloadProbeBudget? payloadBudget=null,EditionProbe? edition=null,
+        HxOuter? hx=null)
     {
         var boxed=Xp3VirtualBoxPackage.Read(input,path,token);
         long end=input.Length;
@@ -311,12 +384,12 @@ public static class Xp3Archive
         Check(signature.SequenceEqual(Signature),"XP3 文件头不匹配");
         var result=new DirectoryData {Origin=origin,VirtualMember=boxed?.Name};
         var visited=new HashSet<long>();
-        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long budget=MaxIndexBytes;
         int fileRecords=0,mappingRecords=0;
         var pending=new List<Entry>();
-        var root=Path.GetDirectoryName(Path.GetFullPath(path))!;
+        var modernBlocks=new List<ModernIndexBlock>();
+        uint? modernTag=null;
+        bool malformedModernBlock=false;
         do
         {
             token.ThrowIfCancellationRequested();
@@ -340,11 +413,28 @@ public static class Xp3Archive
             {
                 token.ThrowIfCancellationRequested();
                 var payload=Chunk(index,ref cursor,out uint tag);
-                if(tag==0x6e666e68){
+                if(tag is 0x6e666e68 or 0x757a7559){ // hnfn and Yuzu
                     result.NameMap=true;
+                    if(tag==0x757a7559)result.MappingFamily="Yuzu";
                     Check(++mappingRecords<=200000,"XP3 名称记录过多");
-                    try{AddMapping(result,payload);}
-                    catch(Exception ex) when(IsFormatError(ex)){if(result.Details.Count<4)result.Details.Add("hnfn："+ex.Message);}
+                    try{AddMapping(result,payload,tag==0x757a7559);}
+                    catch(Exception ex) when(IsFormatError(ex)){if(result.Details.Count<4)result.Details.Add(result.MappingFamily+"："+ex.Message);}
+                    continue;
+                }
+                if(IsModernIndexTag(tag)){
+                    modernTag??=tag;
+                    if(!malformedModernBlock){
+                        try{
+                            Check(modernBlocks.Count<8,"XP3 现代索引块过多");
+                            modernBlocks.Add(ReadModernBlock(payload,tag,origin,end));
+                            if (hx != null && tag == HxIndexTag)
+                                hx.Flags = BinaryPrimitives.ReadUInt16LittleEndian(payload[12..]);
+                        }
+                        catch(Exception ex) when(IsFormatError(ex)){
+                            malformedModernBlock=true;
+                            if(result.Details.Count<4)result.Details.Add(ex.Message);
+                        }
+                    }
                     continue;
                 }
                 if(tag!=0x656c6946)continue;
@@ -358,27 +448,62 @@ public static class Xp3Archive
             if((flag&128)==0)break;
             input.Position=nextPointer;
         }while(true);
-        bool zeroDirectory=!result.NameMap && result.Rejected==0 && pending.Count>=2 &&
-            pending.All(e=>!e.Protected && e.Hash==0 && e.Plain>0 && e.Segments.Length>0 &&
-                e.Segments.All(s=>s.Packed && s.Plain>0 && s.Stored>=6));
-        bool literalStartup=pending.Any(e=>e.Name.Equals("startup.tjs",StringComparison.OrdinalIgnoreCase));
+        if(edition!=null)
+        {
+            edition.Entries=fileRecords;
+            edition.ProtectedEntries=pending.Count(entry=>entry.Protected);
+        }
+        if (hx != null)
+        {
+            hx.Plain = hx.AllowPlain && modernTag == null && !result.NameMap && pending.Count > 0 &&
+                pending.All(e => !e.Protected);
+            Check(!malformedModernBlock && (hx.Plain || modernBlocks is [{ Tag: HxIndexTag }]) && result.Rejected == 0,
+                "hx-directory-invalid");
+            if (!hx.Plain) hx.Block = modernBlocks[0];
+            hx.Entries = pending;
+            return result;
+        }
+        if(modernTag is {} indexTag)
+            return ResolveModernDirectory(input,path,result,pending,indexTag,modernBlocks,malformedModernBlock,
+                budget,profiles,payloadBudget??new(),token,edition);
+        FinishDirectory(input,path,result,pending,token);
+        return result;
+    }
+
+    private static void FinishDirectory(FileStream input,string path,DirectoryData result,List<Entry> pending,CancellationToken token)
+    {
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var root=Path.GetDirectoryName(Path.GetFullPath(path))!;
+        bool zeroDirectory=!result.NameMap && result.Rejected==0 && SegmentChecksumsOnly(pending);
+        bool literalStartup=pending.Any(e=>!e.Mapped && e.Name.Equals("startup.tjs",StringComparison.OrdinalIgnoreCase));
+        var inlineCounts=result.InlineYuzuNames==null ? null : pending.Where(e=>!e.Mapped && IsDigestName(e.Name))
+            .GroupBy(e=>e.Hash).ToDictionary(group=>group.Key,group=>group.Count());
         foreach(var raw in pending){
             token.ThrowIfCancellationRequested();
             try{
                 var e=raw with { SegmentChecksumsOnly=zeroDirectory };
-                if(result.NameMap && raw.Name.Length==32 && raw.Name.All(char.IsAsciiHexDigit)){
-                    if(!result.Maps.TryGetValue(raw.Name,out var map)||map==null||map.Hash!=raw.Hash)
-                        throw new InvalidDataException("hnfn 名称、签名或记录归属不唯一："+raw.Name);
+                if(result.NameMap && !raw.Mapped && IsDigestName(raw.Name)){
+                    if(!result.Maps.TryGetValue(raw.Name,out var map) && inlineCounts?.GetValueOrDefault(raw.Hash)==1)
+                        map=result.InlineYuzuNames!.GetValueOrDefault(raw.Hash);
+                    if(map==null || map.Hash!=raw.Hash)
+                        throw new InvalidDataException(result.MappingFamily+" 名称、签名或记录归属不唯一："+raw.Name);
                     if(IsNotice(input,raw,map.Name,mapped:true)){result.Placeholders++;continue;}
                     string virtualName=map.Name.Replace('\\','/');
                     if(literalStartup && virtualName.Equals("startup.tjs",StringComparison.OrdinalIgnoreCase)){
                         virtualName="__xp3_mapped__/"+raw.Name.ToLowerInvariant()+"/startup.tjs";
                         result.ShadowedBootstrap=true;
                     }
-                    e=raw with{Name=virtualName,Mapped=true};
+                    e=raw with{Name=virtualName,Mapped=true,StoredName=raw.Name};
                 }
-                else if(IsNotice(input,raw,raw.Name,mapped:false)){result.Placeholders++;continue;}
+                else if(IsNotice(input,raw,raw.Name,mapped:raw.Mapped)){result.Placeholders++;continue;}
+                else if(raw.Mapped && literalStartup && e.Name.Equals("startup.tjs",StringComparison.OrdinalIgnoreCase)){
+                    string alias=Convert.ToHexString(FileNameEncoding.GetBytes(raw.StoredName??raw.Name));
+                    e=e with{Name="__xp3_mapped__/"+alias+"/startup.tjs"};
+                    result.ShadowedBootstrap=true;
+                }
                 Check(e.Segments.Sum(s=>s.Plain)==e.Plain && e.Segments.Sum(s=>s.Stored)==e.Stored,"XP3 分段总长度不符："+e.Name);
+                Check(e.Segments is [{Packed:false}] || e.Plain<=MaxDecodedBytes,"XP3 拼接或展开超过 256 MiB："+e.Name);
                 SafeFiles.Child(root,e.Name);
                 Check(e.Name.Split('/').All(part=>part.Length<=255),"XP3 文件名分量过长");
                 Check(!names.Contains(e.Name) && !directories.Contains(e.Name),"文件名冲突："+e.Name);
@@ -391,10 +516,12 @@ public static class Xp3Archive
             }catch(Exception ex) when(IsFormatError(ex)){result.Reject(ex.Message);}
         }
         result.Maps.Clear();
-        return result;
+        result.InlineYuzuNames=null;
     }
 
-    private static void AddMapping(DirectoryData directory,ReadOnlySpan<byte> payload)
+    private static bool IsDigestName(string name) => name.Length==32 && name.All(char.IsAsciiHexDigit);
+
+    private static void AddMapping(DirectoryData directory,ReadOnlySpan<byte> payload,bool lowerInvariant)
     {
         Check(payload.Length>=6,"hnfn 记录截断");
         uint hash=U32(payload,0);
@@ -404,21 +531,25 @@ public static class Xp3Archive
               (payload.Length==end+2 && payload[end]==0 && payload[end+1]==0)),"hnfn 原名长度无效");
         string name=FileNameEncoding.GetString(payload.Slice(6,units*2));
         if(name.Contains('\0'))throw new InvalidDataException("hnfn 原名包含空字符");
-        string folded=string.Create(name.Length,name,static (dst,src)=>{
+        string folded=lowerInvariant?name.ToLowerInvariant():string.Create(name.Length,name,static (dst,src)=>{
             for(int i=0;i<src.Length;i++){char c=src[i];dst[i]=c is >= 'A' and <= 'Z'?(char)(c+32):c;}
         });
         string key=Convert.ToHexString(MD5.HashData(FileNameEncoding.GetBytes(folded)));
         var mapping=new NameMapping(name,hash);
         if(!directory.Maps.TryAdd(key,mapping) && directory.Maps[key]!=mapping)directory.Maps[key]=null;
+        if(lowerInvariant){
+            var hashes=directory.InlineYuzuNames??=new();
+            if(!hashes.TryAdd(hash,mapping))hashes[hash]=null;
+        }
     }
 
-    private static bool IsNotice(FileStream input,Entry e,string name,bool mapped)
+    private static bool IsNotice(FileStream input,Entry e,string name,bool mapped, bool hxMarker = false)
     {
         // The mapped layout declares its full notice length in info and stores the same stock 157-byte warning.
         long size=mapped?910:157;
         uint hash=mapped?0x689792e4u:0xb1354c15u;
         if(e.Hash!=hash || e.Plain!=size || e.Stored!=size || (!mapped && e.Protected) ||
-           !name.StartsWith("$$$ This is a protected archive.",StringComparison.Ordinal) ||
+           (!hxMarker && !name.StartsWith("$$$ This is a protected archive.",StringComparison.Ordinal)) ||
            e.Segments is not [{Packed:false,Plain:157,Stored:157} segment])return false;
         Span<byte> bytes=stackalloc byte[157];
         input.Position=segment.Position;input.ReadExactly(bytes);
@@ -439,6 +570,7 @@ public static class Xp3Archive
     private static Entry ParseEntry(ReadOnlySpan<byte> bytes,long origin,long length)
     {
         string? name=null;bool protectedFlag=false;uint? hash=null;long plain=0,stored=0;
+        byte[]? rhapsodyName=null;
         Segment[]? segments=null;
         for(int cursor=0;cursor<bytes.Length;)
         {
@@ -452,8 +584,18 @@ public static class Xp3Archive
                     Check((flags & 0x7fffffff)==0,"未知 XP3 文件标记");
                     plain=U64(part,4);stored=U64(part,12);
                     int chars=BinaryPrimitives.ReadUInt16LittleEndian(part[20..]);
-                    Check(chars is >0 and <=4096 && 22+chars*2<=part.Length,"XP3 文件名长度无效");
-                    name=FileNameEncoding.GetString(part.Slice(22,chars*2)).Replace('\\','/');
+                    if(chars is >0 and <=4096 && 22+chars*2<=part.Length){
+                        try{
+                            string decoded=FileNameEncoding.GetString(part.Slice(22,chars*2));
+                            if(!decoded.Any(char.IsControl))name=decoded.Replace('\\','/');
+                        }catch(DecoderFallbackException){}
+                    }
+                    if(name==null && protectedFlag && part.Length==32){
+                        rhapsodyName=part[20..].ToArray();
+                        name=Xp3ClassicCompanions.RhapsodyName(rhapsodyName) ??
+                            "__xp3_rhapsody__/"+Convert.ToHexString(rhapsodyName);
+                    }
+                    Check(name!=null,"XP3 文件名长度或编码无效");
                     break;
                 case 0x6d676573: // segm
                     Check(segments==null && part.Length%28==0 && part.Length/28<=65536,"XP3 分段表异常");
@@ -476,8 +618,7 @@ public static class Xp3Archive
             }
         }
         if(name==null || hash==null || segments==null)throw new InvalidDataException("缺少 XP3 info、segm 或 adlr");
-        Check(segments.Length==1 && !segments[0].Packed || plain<=MaxDecodedBytes,"XP3 拼接或展开超过 256 MiB："+name);
-        return new(name,hash.Value,plain,stored,segments,Protected:protectedFlag);
+        return new(name,hash.Value,plain,stored,segments,Protected:protectedFlag,RhapsodyNameField:rhapsodyName);
     }
 
     private static byte[] ReadSegments(FileStream input,Entry entry,CancellationToken token)
@@ -489,59 +630,66 @@ public static class Xp3Archive
             input.Position=part.Position;
             var destination=data.AsSpan(written,(int)part.Plain);
             if(part.Packed)Inflate(input,part.Stored,destination,token);
-            else input.ReadExactly(destination);
-            written+=destination.Length;
+            else while(!destination.IsEmpty){
+                token.ThrowIfCancellationRequested();
+                int count=Math.Min(destination.Length,64*1024);
+                input.ReadExactly(destination[..count]);
+                destination=destination[count..];
+            }
+            written+=(int)part.Plain;
         }
         return data;
-    }
-
-    // Select per archive, preferring larger samples and counting each Adler32 value once.
-    private static ProfileSelection SelectProfile(FileStream input,List<Entry> entries,IXp3PayloadProfile[] profiles,CancellationToken token,
-        PayloadProbeBudget? budget=null)
-    {
-        var protectedEntries=entries.Where(e=>e.Protected);
-        bool singleHash=protectedEntries.Select(e=>e.Hash).Distinct().Take(2).Count()==1;
-        var pool=protectedEntries.Where(e=>e.Hash!=0 && e.Plain is >=64 and <=4194304 && e.Stored<=4194304)
-            .OrderBy(e=>e.Plain<4096).ThenBy(e=>e.Plain).DistinctBy(e=>e.Hash).Take(8);
-        var votes=new Dictionary<IXp3PayloadProfile,int>();
-        IXp3PayloadProfile? profileWithStructure=null;
-        int sampled=0;
-        foreach(var entry in pool){
-            token.ThrowIfCancellationRequested();
-            if(budget?.TryReserve(entry)==false)continue;
-            byte[] data;
-            try{data=ReadSegments(input,entry,token);}catch(Exception ex) when(IsFormatError(ex)){continue;}
-            if(Adler.Of(data)==entry.Hash)continue;
-            sampled++;
-            foreach(var profile in profiles){
-                profile.Transform(data,entry.Hash,token);
-                if(Adler.Of(data)==entry.Hash && MediaValid(entry,data,token,allowArchivePadding:true)){
-                    votes[profile]=votes.GetValueOrDefault(profile)+1;
-                    if(singleHash && HasVerifiedStructure(entry,data,token))profileWithStructure=profile;
-                }
-                profile.Transform(data,entry.Hash,token);
-            }
-        }
-        var best=votes.OrderByDescending(v=>v.Value).Take(2).ToArray();
-        int matches=best.Length>0?best[0].Value:0;
-        int runnerUp=best.Length>1?best[1].Value:0;
-        bool winsByMargin=matches>=2 && matches-runnerUp>=2;
-        bool winsWithStructure=singleHash && matches==1 && runnerUp==0 && best[0].Key==profileWithStructure;
-        return new(winsByMargin || winsWithStructure?best[0].Key:null,sampled,matches,runnerUp);
     }
 
     private static bool MediaValid(Entry entry,byte[] bytes,CancellationToken token,bool allowArchivePadding=false) =>
         !entry.Mapped || MappedPayload.ValidateMedia(entry.Name,bytes,token,allowArchivePadding);
 
+    private static bool ProfileMediaValid(IXp3PayloadProfile profile,Entry entry,byte[] bytes,CancellationToken token) =>
+        profile is (Xp3ModernProfile or Xp3ClassicProfile) && HasKnownMediaExtension(entry.Name)
+            ? HasVerifiedStructure(entry,bytes,token)
+            : MediaValid(entry,bytes,token,allowArchivePadding:true);
+
+    private static bool HasKnownMediaExtension(string name) => Path.GetExtension(name).ToLowerInvariant() is
+        ".png" or ".ogg" or ".opus" or ".tlg" or ".wmv" or ".asf" or ".wma";
+
     private static bool HasVerifiedStructure(Entry entry,byte[] bytes,CancellationToken token)
     {
         string extension=Path.GetExtension(entry.Name).ToLowerInvariant();
+        if (extension.Length == 0 && entry.HxId.HasValue)
+        {
+            if (TlgImage.HasSignature(bytes)) return true;
+            if (bytes.AsSpan().StartsWith("OggS"u8)) return MappedOggRepair.Validate(bytes,token);
+            if (bytes.AsSpan().StartsWith("TJS2"u8)) extension=".tjs";
+            else if (bytes.AsSpan().StartsWith("PSB\0"u8)) extension=".scn";
+            else if (bytes.Length>=8 && bytes[0]==137 && bytes.AsSpan(1,3).SequenceEqual("PNG"u8)) extension=".png";
+            else if (HasAsfHeader(bytes)) return true;
+        }
         return extension switch {
-            ".png" or ".ogg"=>MappedPayload.ValidateMedia(entry.Name,bytes,token,allowArchivePadding:entry.Mapped),
+            ".png"=>MappedPngRepair.Validate(bytes,token,allowArchivePadding:true),
+            ".ogg"=>MappedOggRepair.Validate(bytes,token),
             ".opus"=>KirikiriMedia.HasOpusHeader(bytes) && MappedOggRepair.Validate(bytes,token),
             ".tlg"=>TlgImage.HasSignature(bytes),
+            ".psb"=>MappedPlainPayload.HasExplicitHeader(".scn",bytes),
+            ".wmv" or ".asf" or ".wma"=>HasAsfHeader(bytes),
+            ".jpg" or ".jpeg"=>bytes.Length>=8 && bytes[0]==255 && bytes[1]==216 && bytes[2]==255 &&
+                bytes[^2]==255 && bytes[^1]==217,
+            ".wav"=>HasWaveStructure(bytes,token),
             _=>MappedPlainPayload.HasExplicitHeader(extension,bytes)
         };
+    }
+
+    private static bool HasAsfHeader(ReadOnlySpan<byte> bytes)
+    {
+        ReadOnlySpan<byte> guid = [0x30,0x26,0xB2,0x75,0x8E,0x66,0xCF,0x11,0xA6,0xD9,0,0xAA,0,0x62,0xCE,0x6C];
+        return bytes.Length>=30 && bytes.StartsWith(guid) &&
+            BinaryPrimitives.ReadUInt64LittleEndian(bytes[16..]) is >=30 and var size && size <= (ulong)bytes.Length &&
+            U32(bytes,24)>0 && bytes[28]==1 && bytes[29]==2;
+    }
+
+    private static bool HasWaveStructure(byte[] bytes,CancellationToken token)
+    {
+        using var input=new MemoryStream(bytes,writable:false);
+        return AudioProof.CompletePcm(input,token);
     }
 
     private static ResourceSlice? Decode(FileStream input,string path,Entry entry,CancellationToken token,out bool transformed,
@@ -550,10 +698,18 @@ public static class Xp3Archive
         transformed=false;
         long offset=entry.Segments.Length==0?0:entry.Segments[0].Position;
         bool direct=entry.Segments.Length==1 && !entry.Segments[0].Packed;
-        if(direct && (!entry.Mapped || entry.Plain>MaxDecodedBytes))
+        bool modernProtected=profile is Xp3ModernProfile && entry.Protected;
+        bool directed=modernProtected && entry.ModernIndex;
+        var classic=profile as Xp3ClassicProfile;
+        bool hashAfterCrypt=classic?.HashAfterCrypt==true && entry.Protected && !classic.Skips(entry.Name);
+        bool filtered=classic?.HasEntryFilter==true;
+        bool protectedMedia=entry.Protected && HasKnownMediaExtension(entry.Name);
+        if(direct && (entry.Plain>MaxDecodedBytes || !entry.Mapped && !modernProtected && !hashAfterCrypt && !filtered && !protectedMedia))
         {
+            Check(!hashAfterCrypt,"XP3 密文校验条目超过 256 MiB");
             input.Position=offset;
             var check=new Adler();
+            bool hasWrapper=false;
             byte[] buffer=ArrayPool<byte>.Shared.Rent(64*1024);
             try
             {
@@ -561,31 +717,59 @@ public static class Xp3Archive
                 {
                     token.ThrowIfCancellationRequested();
                     int n=(int)Math.Min(buffer.Length,left);
-                    input.ReadExactly(buffer.AsSpan(0,n));check.Add(buffer.AsSpan(0,n));left-=n;
+                    var bytes=buffer.AsSpan(0,n);
+                    input.ReadExactly(bytes);
+                    if(left==entry.Plain)hasWrapper=IsCzPayload(bytes);
+                    check.Add(bytes);
+                    left-=n;
                 }
             }
             finally{ArrayPool<byte>.Shared.Return(buffer);}
-            if(check.Value==entry.Hash)return new(path,entry.Name,offset,entry.Stored);
+            if(check.Value==entry.Hash && !hasWrapper){
+                if(protectedMedia){
+                    input.Position=offset;
+                    Span<byte> prefix=stackalloc byte[32];
+                    input.ReadExactly(prefix);
+                    Check(MatchesDeclaredMediaPrefix(Path.GetExtension(entry.Name).ToLowerInvariant(),prefix),
+                        "XP3 受保护媒体的原始 Adler32 与媒体文件头证据不一致");
+                }
+                return new(path,entry.Name,offset,entry.Stored);
+            }
             Check(entry.Plain<=MaxDecodedBytes,"Adler32 不符，可能需要专用过滤器");
             if (budget?.TryReserve(entry) == false) return null;
         }
         var data=ReadSegments(input,entry,token);
         if(entry.SegmentChecksumsOnly)
             return new(path,entry.Name,offset,entry.Stored,data,"XP3 逐段 zlib 校验（目录 Adler32 全零）");
-        if((!direct || entry.Mapped) && Adler.Of(data)==entry.Hash && MediaValid(entry,data,token,allowArchivePadding:true)){
+        bool rawMatches=Adler.Of(data)==entry.Hash;
+        if(rawMatches && IsCzPayload(data)){
+            byte[]? decoded=Xp3ClassicEntryFilters.TryDecodeCz(data,entry.Name,MaxDecodedBytes,token);
+            if(decoded!=null && (filtered && ProfileMediaValid(classic!,entry,decoded,token) ||
+                HasVerifiedStructure(entry,decoded,token))){
+                transformed=true;
+                return new(path,entry.Name,offset,entry.Stored,decoded,filtered?classic!.Label:"XP3 cZLIB 条目滤镜");
+            }
+            Check(!filtered,"XP3 Cz 条目滤镜校验失败");
+        }
+        if(rawMatches && (!hashAfterCrypt && !protectedMedia || HasVerifiedStructure(entry,data,token)) &&
+            MediaValid(entry,data,token,allowArchivePadding:true)){
             if(entry.Mapped && entry.Name.EndsWith(".ogg",StringComparison.OrdinalIgnoreCase))references.Observe(data);
             return new(path,entry.Name,offset,entry.Stored,data);
         }
-        if(entry.Mapped && CxMappedProfile.TryDecode(entry.Name,entry.Hash,data,token)){
+        if(entry.Mapped && !directed && !hashAfterCrypt && CxMappedProfile.TryDecode(entry.Name,entry.Hash,data,token)){
             transformed=true;return new(path,entry.Name,offset,entry.Stored,data,"XP3 Cx 204/2F9");
         }
         if(profile!=null && entry.Protected){
-            profile.Transform(data,entry.Hash,token);
-            if(Adler.Of(data)==entry.Hash && MediaValid(entry,data,token,allowArchivePadding:true)){
-                if(entry.Mapped && entry.Name.EndsWith(".ogg",StringComparison.OrdinalIgnoreCase))references.Observe(data);
-                transformed=true;return new(path,entry.Name,offset,entry.Stored,data,profile.Label);
+            var trial=directed?data:data.ToArray();
+            try{
+                profile.Decrypt(trial,entry.Context,token);
+                if(TryFinishProfilePayload(profile,entry,rawMatches,ref trial,token)){
+                    if(entry.Mapped && entry.Name.EndsWith(".ogg",StringComparison.OrdinalIgnoreCase))references.Observe(trial);
+                    transformed=true;return new(path,entry.Name,offset,entry.Stored,trial,profile.Label);
+                }
             }
-            profile.Transform(data,entry.Hash,token);
+            catch(Exception ex) when(!directed && IsFormatError(ex)){}
+            if(directed || hashAfterCrypt)throw new InvalidDataException("XP3 载荷未通过已命中配置的 Adler32 或媒体校验");
         }
         if(entry.Mapped && MappedPayload.TryDecode(entry.Name,entry.Hash,data,token,references,pngReferences)){
             transformed=true;return new(path,entry.Name,offset,entry.Stored,data,"XP3 分段与格式校验");
@@ -631,7 +815,7 @@ public static class Xp3Archive
         }
         public static uint Of(ReadOnlySpan<byte> bytes){var c=new Adler();c.Add(bytes);return c.Value;}
     }
-    private static void Inflate(FileStream source,long stored,Span<byte> output,CancellationToken token)
+    internal static void Inflate(Stream source,long stored,Span<byte> output,CancellationToken token)
     {
         Check(stored>=6 && stored<=source.Length-source.Position,"zlib 分段被截断");
         long start=source.Position;

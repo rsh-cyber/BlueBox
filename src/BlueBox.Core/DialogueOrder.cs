@@ -25,7 +25,7 @@ public static class DialogueOrder
             var positions=routes.Keys.Select((key,i)=>(key,i)).ToDictionary(p=>p.key,p=>p.i,StringComparer.OrdinalIgnoreCase);
             scenes=scenes.OrderBy(s=>positions.GetValueOrDefault(s.Key,int.MaxValue)).ToArray();
         }
-        int original=0,auxiliary=0,patch=0;
+        int original=0,auxiliary=0,patch=0,external=0;
         var ordered=new List<DialogueLine>(project.Lines.Count);
         foreach(var scene in scenes){
             token.ThrowIfCancellationRequested();
@@ -46,7 +46,9 @@ public static class DialogueOrder
                 line.StorySection=section;
                 bool nativeRoute=unity || renpy && line.IsStoryText && !line.PatchOnly;
                 line.StoryRoute=nativeRoute && line.NativeSection!=null?line.NativeSection:route;
-                line.ScriptSequence=line.PatchOnly?++patch:line.IsStoryText?++original:++auxiliary;
+                line.ScriptSequence=line.IsSeparateStoryLayer
+                    ? (line.SourceLayer=="patch"?++patch:++external)
+                    : line.PatchOnly?++patch:line.IsStoryText?++original:++auxiliary;
                 line.DefaultSpeaker="";
                 if(avg && line.Speaker.Length is 2){
                     string key=line.Speaker.Normalize(NormalizationForm.FormKC);

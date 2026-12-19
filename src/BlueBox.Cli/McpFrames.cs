@@ -138,6 +138,13 @@ internal sealed class McpFrameWriter
 
     internal bool IsAccepting => accepting;
 
+    // Progress is best effort. A slow client must never hold up Core or the cancellation reader.
+    internal void TryNotify(bool header, byte[] json, CancellationToken token)
+    {
+        if (accepting && !token.IsCancellationRequested && json.Length <= McpFrames.MaxMessageBytes)
+            responses.Writer.TryWrite(new Response(header, json, token, null));
+    }
+
     internal async ValueTask EnqueueAsync(bool header, byte[] json, CancellationToken token)
     {
         if (token.IsCancellationRequested || !accepting) return;

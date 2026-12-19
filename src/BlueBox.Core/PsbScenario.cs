@@ -295,7 +295,8 @@ internal static partial class PsbScenario
             }
             return order.Count==count?order.ToArray():null;
         }
-        internal ScriptResult Read(AssetRecord asset,VoiceIndex? voices,int charBudget,string? textReader,bool promoteTranslations=false){
+        internal ScriptResult Read(AssetRecord asset,VoiceIndex? voices,int charBudget,string? textReader,bool promoteTranslations=false,
+            bool stageAudit=false){
             if(data.Length<40 || !data.AsSpan(0,4).SequenceEqual("PSB\0"u8))throw Bad("场景文件头不匹配。");
             int ver=BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(4));
             if(ver is not (2 or 3) || data[6]!=0 || data[7]!=0)throw Bad("版本或带保护标志的表尚未支持。");
@@ -314,8 +315,8 @@ internal static partial class PsbScenario
             var sections=PsbStoryMap.Sections(asset.Name,nodes,token);
             int verified=0;
             for(int i=0;i<scenes.Length;i++){
-                int texts=Field(scenes[i],"texts");if(texts<0)continue;
-                var records=Members(texts);
+                int texts=Field(scenes[i],"texts");if(texts<0 && !stageAudit)continue;
+                int[] records=texts<0 ? [] : Members(texts);
                 int first=rows.Count;
                 var order=TextOrder(scenes[i],records.Length);
                 if(order!=null)verified++;
@@ -332,6 +333,7 @@ internal static partial class PsbScenario
                     int voiceSlot=3;
                     int rowSlotCount=0;
                     string? original=StringAt(cells[2]);
+                    string? slotSpeaker=null;
                     List<ScriptTextVariant>? variants=null;
                     if(original==null){
                         int textSlot=data[cells[1]]==0x20?1:data[cells[2]]==0x20?2:-1;
@@ -351,7 +353,7 @@ internal static partial class PsbScenario
                             if(fields.Length>=4 && (StringAt(fields[^2])==null || StringAt(fields[^1])==null))continue;
                             string? who=StringAt(fields[0]);
                             if(fields.Length==4 && who==null && data[fields[0]]!=1)continue;
-                            if(slot==0)original=value;
+                            if(slot==0){original=value;slotSpeaker=who;}
                             else variants.Add(new(slot,who??"",value));
                         }
                         if(visualSlots==slots.Length){visualEvents++;continue;}
@@ -361,6 +363,7 @@ internal static partial class PsbScenario
                     }
                     if(string.IsNullOrWhiteSpace(original))continue;
                     string speaker=StringAt(cells[0])??"",scope=$"scenes[{i}].texts[{j}]";
+                    if(stageAudit && speaker.Length==0 && slotSpeaker!=null)speaker=slotSpeaker;
                     var line=new DialogueLine{Id=asset.Id+"#"+scope,TextId=rows.Count,SourceScript=asset.Id,SourceLine=j+1,
                         SourceScope=scope,ScriptOffset=node,Original=original,ScriptVariants=variants is {Count:>0}?variants:null,Speaker=speaker,Kind=speaker.Length>0?"dialogue":"narration",
                         VoiceStatus="no-direct-reference"};
@@ -382,6 +385,10 @@ internal static partial class PsbScenario
                         }
                     }
                     voices?.Bind(line,refs,voiceSlot);
+                    if(stageAudit && refs.Count>0){
+                        line.VoiceName=string.Join("、",refs);
+                        if(refs.Count==1)line.VoiceCall=new(asset.Id,"PSB voice",refs[0],node,Field:scope+"["+voiceSlot+"].voice");
+                    }
                     int used=original.Length+speaker.Length+line.VoiceName.Length+(line.PsbReference?.Search.Length??0)+(line.PsbReference?.Speech.Length??0)+(variants?.Sum(v=>v.Text.Length+v.Speaker.Length)??0);
                     if(used>charBudget)throw Bad("场景文本超过解析预算。");
                     charBudget-=used;if(first==rows.Count)line.NativeSection=sections[i].Length==0 && i==0?null:sections[i];rows.Add(line);
@@ -391,6 +398,7 @@ internal static partial class PsbScenario
                         slotted.Add(line);
                     }
                 }
+                if(stageAudit)AppendChoices(asset,scenes[i],i,rows,ref charBudget);
             }
             if (slotted is { Count: > 0 }) ApplySlotLanguages(asset, slotted, ReadLanguageTable(root, slotCount));
             return new(rows,scenes.Length,skipped,ver,visualEvents,VerifiedTextScenes:verified,ChoiceCount:nodes.Sum(n=>n.Choices.Count));

@@ -19,9 +19,13 @@ internal sealed class Task031McpClient : IDisposable
 
     internal static readonly string[] ToolNames =
     [
-        "bluebox_capabilities", "bluebox_db_query", "bluebox_rules_export", "bluebox_inspect", "bluebox_scan",
+        "bluebox_capabilities", "bluebox_db_query", "bluebox_rules_export", "bluebox_inspect", "bluebox_kirikiri_inspect", "bluebox_probe", "bluebox_scan",
         "bluebox_extract", "bluebox_decode", "bluebox_diagnose", "bluebox_organize", "bluebox_ingest",
-        "bluebox_patch", "bluebox_rollback", "bluebox_workspace"
+        "bluebox_patch", "bluebox_voice_align", "bluebox_rollback", "bluebox_workspace", "bluebox_local_engine_list", "bluebox_local_engine_preflight", "bluebox_local_engine_dry_run", "bluebox_local_engine_propose",
+        "bluebox_local_engine_withdraw", "bluebox_issue_proposal_prepare", "bluebox_issue_proposal_submit",
+        "bluebox_issue_proposal_list", "bluebox_issue_proposal_show", "bluebox_issue_proposal_revise",
+        "bluebox_tool_search", "bluebox_tool_list", "bluebox_tool_get", "bluebox_tool_manage", "bluebox_compatibility_search",
+        "bluebox_co_request", "bluebox_co_invoke", "bluebox_co_status", "bluebox_co_cancel", "bluebox_co_result", "bluebox_co_finish"
     ];
 
     internal static readonly string[] ResourceUris =
@@ -31,7 +35,7 @@ internal sealed class Task031McpClient : IDisposable
         "bluebox://capabilities", "bluebox://rules/effective", "bluebox://workspace"
     ];
 
-    internal Task031McpClient(string work, bool quiet = false, string? executable = null)
+    internal Task031McpClient(string work, bool quiet = false, string? executable = null, string[]? prefix = null)
     {
         Directory.CreateDirectory(work);
         string path = executable ?? Locate();
@@ -44,6 +48,7 @@ internal sealed class Task031McpClient : IDisposable
         if (Environment.ProcessPath is { } host &&
             Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             start.Environment["DOTNET_ROOT"] = Path.GetDirectoryName(host);
+        foreach (string value in prefix ?? []) start.ArgumentList.Add(value);
         start.ArgumentList.Add("--mcp");
         if (quiet) start.ArgumentList.Add("--quiet");
         process = Process.Start(start) ?? throw new InvalidOperationException("MCP process did not start.");
@@ -136,13 +141,13 @@ internal sealed class Task031McpClient : IDisposable
         }
     }
 
-    internal JsonElement Receive(bool contentLength = false)
+    internal JsonElement Receive(bool contentLength = false, bool allowProgress = false)
     {
         using var timeout = new CancellationTokenSource(TimeoutMilliseconds);
-        return ReceiveAsync(contentLength, timeout.Token).WaitAsync(timeout.Token).GetAwaiter().GetResult();
+        return ReceiveAsync(contentLength, timeout.Token, allowProgress).WaitAsync(timeout.Token).GetAwaiter().GetResult();
     }
 
-    private async Task<JsonElement> ReceiveAsync(bool contentLength, CancellationToken token)
+    private async Task<JsonElement> ReceiveAsync(bool contentLength, CancellationToken token, bool allowProgress)
     {
         string line = Utf8.GetString(await ReadLineAsync(token).ConfigureAwait(false));
         byte[] payload;
@@ -171,6 +176,9 @@ internal sealed class Task031McpClient : IDisposable
         }
         using var response = JsonDocument.Parse(payload);
         var root = response.RootElement;
+        if (allowProgress && !root.TryGetProperty("id", out _) && root.GetProperty("jsonrpc").GetString() == "2.0" &&
+            root.GetProperty("method").GetString() == "notifications/progress" && root.GetProperty("params").ValueKind == JsonValueKind.Object)
+            return root.Clone();
         Require(root.GetProperty("jsonrpc").GetString() == "2.0" && root.TryGetProperty("id", out _) &&
             root.TryGetProperty("result", out _) != root.TryGetProperty("error", out _), "Invalid JSON-RPC envelope.");
         return root.Clone();

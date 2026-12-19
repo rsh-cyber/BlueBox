@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace BlueBox.Core;
 
-internal static class ScriptPayloads
+internal static partial class ScriptPayloads
 {
     private const int Limit=32*1024*1024;
     private static readonly Dictionary<string,string> Owners=new(){
@@ -14,19 +14,25 @@ internal static class ScriptPayloads
         ["NScripter"]="ArcFormats|GameRes.Formats.NScripter.NSOpener",
         ["DSM/UTAGE"]="ArcFormats|GameRes.Formats.NScripter.DsmConverter",
         ["SCR/AMI"]="ArcFormats|GameRes.Formats.Amaterasu.ScrFormat",
-        ["GSC"]="ArcFormats|GameRes.Formats.Liar.GscFormat"
+        ["DAT/ANIM"]="ArcFormats|GameRes.Formats.Crowd.AnimScriptFormat",
+        ["GSC"]="ArcFormats|GameRes.Formats.Liar.GscFormat",
+        ["PACTEX"]="ArcFormats|GameRes.Formats.AliceSoft.ExScriptFormat",
+        ["SCX/elf"]="ArcFormats|GameRes.Formats.Liar.ScxFormat"
     };
     internal static IEnumerable<KeyValuePair<string,string>> Readers=>Owners;
     internal static string? Owner(string tag)=>Owners.GetValueOrDefault(tag);
     private static readonly Encoding Japanese=Encoding.GetEncoding(932,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback);
     private static readonly UTF8Encoding Utf8=new(false,true);
-    internal static string? Candidate(ReadOnlySpan<byte> h,string name){
+    internal static string? Candidate(ReadOnlySpan<byte> h,string name,long length=0){
         string leaf=Path.GetFileName(name);
         if(h.StartsWith("QDO_SHO"u8))return "QDO";
         if(h.StartsWith("TPW\x01"u8))return "ISD";
         if(h.StartsWith("SCR\0"u8))return "SCR/AMI";
-        if(h.Length>=20 && Path.GetExtension(leaf).Equals(".gsc",StringComparison.OrdinalIgnoreCase) &&
-            BinaryPrimitives.ReadInt32LittleEndian(h[4..]) is >=20 and <=36)return "GSC";
+        string extension=Path.GetExtension(leaf).ToLowerInvariant();
+        if(extension==".dat" && CrowdAnimScript.HasHeader(h,length==0?h.Length:length))return "DAT/ANIM";
+        if(extension is ".ex" or ".pactex" && ExDataOffset(h)!=0)return "PACTEX";
+        if(extension==".scx" && h.Length>=68 && h.StartsWith("scx\0"u8))return "SCX/elf";
+        if(extension==".gsc" && HasGscHeader(h,length))return "GSC";
         if(leaf.Equals("nscript.dat",StringComparison.OrdinalIgnoreCase))return "NScripter";
         if(leaf.Equals("data.dsm",StringComparison.OrdinalIgnoreCase))return "DSM/UTAGE";
         return null;
@@ -50,7 +56,10 @@ internal static class ScriptPayloads
             Check(!LegacyCompression.TpwBitmap(body));
             return new(body,".bin");
         case "SCR/AMI":return Strings(src,token);
+        case "DAT/ANIM":return new(Encoding.UTF8.GetBytes(CrowdAnimScript.Decode(src,token)),".txt");
         case "GSC":return LiarStrings(src,token);
+        case "PACTEX":return ReadAliceEx(src,token);
+        case "SCX/elf":return ReadElfScx(src,token);
         case "NScripter":
             for(int i=0;i<src.Length;i++)src[i]^=0x84;
             var lines=Japanese.GetString(src).Split('\n',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
@@ -90,13 +99,25 @@ internal static class ScriptPayloads
         }
         return new(JsonSerializer.SerializeToUtf8Bytes(new{type,rows},DataJson.LineOptions),".json");
     }
+    private static bool HasGscHeader(ReadOnlySpan<byte> source, long length)
+    {
+        if(source.Length<20)return false;
+        int fileSize=BinaryPrimitives.ReadInt32LittleEndian(source);
+        int header=BinaryPrimitives.ReadInt32LittleEndian(source[4..]);
+        int code=BinaryPrimitives.ReadInt32LittleEndian(source[8..]);
+        int index=BinaryPrimitives.ReadInt32LittleEndian(source[12..]);
+        int text=BinaryPrimitives.ReadInt32LittleEndian(source[16..]);
+        return fileSize is >0 and <=Limit && (length==0 || fileSize==length) && header is >=20 and <=256 &&
+            code>=0 && index is >=4 and <=800000 && index%4==0 && text>0 &&
+            (long)header+code+index+text<=fileSize;
+    }
+
     private static Output LiarStrings(byte[] source,CancellationToken token)
     {
-        int fileSize=BitConverter.ToInt32(source,0),headerSize=BitConverter.ToInt32(source,4);
+        int headerSize=BitConverter.ToInt32(source,4);
         int codeSize=BitConverter.ToInt32(source,8),indexSize=BitConverter.ToInt32(source,12),textSize=BitConverter.ToInt32(source,16);
         long textAt=(long)headerSize+codeSize+indexSize;
-        Check(fileSize==source.Length && headerSize is >=20 and <=36 && codeSize>=0 &&
-            indexSize is >=4 and <=800000 && indexSize%4==0 && textSize>0 && textAt+textSize<=source.Length);
+        Check(HasGscHeader(source,source.Length));
         int indexAt=headerSize+codeSize;
         var rows=new List<object>(indexSize/4);
         var strings=new Dictionary<int,(string Text,int Bytes)>();

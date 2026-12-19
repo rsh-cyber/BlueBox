@@ -5,7 +5,7 @@ internal static partial class LegacyPictures
     internal readonly record struct RioPlane(int Slot,long Start,int Width,int Height,int X,int Y,bool Delta);
     internal sealed record RioDirectory(RioPlane[] Frames,Dictionary<long,int> RepeatCounts);
 
-    internal static RioDirectory ReadRioDirectory(Stream input,CancellationToken token,bool deltaCounts)
+    internal static RioDirectory ReadRioDirectory(Stream input,CancellationToken token,bool deltaCounts,bool singleRaster=false)
     {
         byte[] header=ReadFrameBytes(input,0,8);
         Need(header.AsSpan().StartsWith("S25\0"u8));
@@ -18,6 +18,7 @@ internal static partial class LegacyPictures
             token.ThrowIfCancellationRequested();
             long offset=unchecked((uint)I(table,i*4));
             if(offset==0)continue;
+            if(singleRaster && frames.Count!=0)throw MultipleRasters();
             Need(offset>=8+4L*count);
             byte[] fields=ReadFrameBytes(input,offset,20);
             int w=I(fields,0),h=I(fields,4);
@@ -111,10 +112,10 @@ internal static partial class LegacyPictures
         }
     }
 
-    private static (byte[] Body,string Ext) ReadRioStill(byte[] input,CancellationToken token)
+    private static (byte[] Body,string Ext) ReadRioStill(byte[] input,CancellationToken token,bool singleRaster=false)
     {
         using var stream=new MemoryStream(input,false);
-        var directory=ReadRioDirectory(stream,token,true);
+        var directory=ReadRioDirectory(stream,token,true,singleRaster);
         return ReadRioPlane(stream,directory.Frames[0],directory.RepeatCounts,token);
     }
 }

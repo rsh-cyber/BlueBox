@@ -68,8 +68,16 @@ internal static class Task048HardeningTests
                     param($node)
                     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Wait-ForApplication'
                 },$true)
-                . ([scriptblock]::Create($wait.Extent.Text))
+                Set-StrictMode -Version Latest
                 $script:Root=$InstallRoot
+                # Reproduce a CLI that exited after enumeration and no longer has a main module.
+                $exited=[pscustomobject]@{MainModule=$null;HasExited=$true}
+                $exited | Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+                $enumeration='[Diagnostics.Process]::GetProcessesByName($processName)'
+                if (!$wait.Extent.Text.Contains($enumeration)) { throw 'Expected process enumeration in update runner' }
+                . ([scriptblock]::Create($wait.Extent.Text.Replace($enumeration,'@($exited)')))
+                Wait-ForApplication 0 0
+                . ([scriptblock]::Create($wait.Extent.Text))
                 [Console]::Out.WriteLine('READY')
                 [Console]::Out.Flush()
                 Wait-ForApplication 0 0

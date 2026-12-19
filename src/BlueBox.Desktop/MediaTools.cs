@@ -395,7 +395,7 @@ public static class AudioPreview
         }
     }
 
-    public static void PlayWave(byte[] bytes)
+    public static void PlayWave(byte[] bytes, Action? onReleased = null)
     {
         TimeSpan releaseDelay = WaveReleaseDelay(bytes);
         lock (Gate)
@@ -406,7 +406,7 @@ public static class AudioPreview
             {
                 if (!PlaySound(_buffer.AddrOfPinnedObject(), IntPtr.Zero, 0x0007))
                     throw new IOException("系统未能播放音频，请检查输出设备或打开原文件试听。");
-                _releaseTimer = new Timer(static state => Release((long)state!), _playbackGeneration,
+                _releaseTimer = new Timer(state => Release((long)state!, onReleased), _playbackGeneration,
                     releaseDelay, Timeout.InfiniteTimeSpan);
             }
             catch
@@ -417,12 +417,14 @@ public static class AudioPreview
         }
     }
 
-    private static void Release(long generation)
+    private static void Release(long generation, Action? onReleased)
     {
         lock (Gate)
         {
-            if (_playbackGeneration == generation) StopLocked();
+            if (_playbackGeneration != generation) return;
+            StopLocked();
         }
+        onReleased?.Invoke();
     }
 
     internal static TimeSpan WaveReleaseDelay(ReadOnlySpan<byte> wave)

@@ -17,6 +17,7 @@ internal sealed class KirikiriStandImages
         {
             token.ThrowIfCancellationRequested();
             if (!IsPreviewExtension(Path.GetExtension(asset.PreviewPath))) continue;
+            AddStem(asset.KirikiriStandMemberName, asset);
             AddStem(asset.Name, asset);
             AddStem(asset.OriginalName, asset);
             AddStem(asset.RawPath, asset);
@@ -35,6 +36,7 @@ internal sealed class KirikiriStandImages
     internal (string? ImagePath, string? AssetId) Find(string tablePath, AssetRecord? table, string stem, CancellationToken token)
     {
         string folder = Path.GetDirectoryName(tablePath)!;
+        bool externalTable = table?.ExternalMediaFormat == "pbd";
         if (projectRoot != null && indexed.TryGetValue(stem, out var candidates))
         {
             int bestRank = int.MaxValue;
@@ -53,7 +55,10 @@ internal sealed class KirikiriStandImages
                     catch (Exception ex) when (Unavailable(ex)) { continue; }
                 }
 
-                int rank = MatchRank(table, folder, asset, raw, preview!);
+                // Co-extraction file names and directory order do not establish layer identity.
+                // Require one indexed, fingerprinted image with the exact <table>_<id> in this archive.
+                if (externalTable && !MatchesLayer(table!, asset, stem, preview!, token)) continue;
+                int rank = externalTable ? 0 : MatchRank(table, folder, asset, raw, preview!);
                 string? id = string.IsNullOrWhiteSpace(asset.Id) ? null : asset.Id;
                 if (rank < bestRank)
                 {
@@ -69,9 +74,42 @@ internal sealed class KirikiriStandImages
             if (bestRank != int.MaxValue) return ambiguous ? default : best;
         }
 
+        if (externalTable) return default;
         var directoryImages = Siblings(folder, token);
         if (!directoryImages.TryGetValue(stem, out string? sibling) || sibling == null || !PhysicalFile(sibling, out string? image)) return default;
         return (image, null);
+    }
+
+    private static bool MatchesLayer(AssetRecord table, AssetRecord image, string stem, string preview, CancellationToken token)
+    {
+        string logical = image.KirikiriStandMemberName ?? image.Name;
+        if (image.Kind != "image" || image.Error.Length != 0 || image.ExternalParentAssetId != null ||
+            !string.Equals(Path.GetFileNameWithoutExtension(logical.Replace('\\', '/')), stem, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (table.KirikiriStandMemberName != null &&
+            (image.KirikiriStandMemberName is not { Length: > 0 } ||
+             table.SourceBinding is not { Kind: "member", SourceSha256.Length: 64 } ||
+             image.SourceBinding?.Kind != "member")) return false;
+        if (table.SourceBinding is { } source)
+        {
+            if (image.SourceBinding is not { } evidence ||
+                !string.Equals(source.Source, evidence.Source, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(source.SourceSha256, evidence.SourceSha256, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        else if (!string.Equals(table.Package, image.Package, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(SourceDirectory(table.Name), SourceDirectory(image.Name), StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            if (image.KirikiriStandMemberName != null && !PathComparer.Equals(preview, image.RawPath))
+            {
+                using var original = File.OpenRead(AgentPaths.Input(image.RawPath, directory: false));
+                if (original.Length != image.StoredSize ||
+                    !StringComparer.OrdinalIgnoreCase.Equals(SafeFiles.HashStream(original, token), image.Sha256)) return false;
+            }
+            using var input = File.OpenRead(preview);
+            return StringComparer.OrdinalIgnoreCase.Equals(SafeFiles.HashStream(input, token), image.PreviewSha256);
+        }
+        catch (Exception ex) when (Unavailable(ex)) { return false; }
     }
 
     private Dictionary<string, string?> Siblings(string folder, CancellationToken token)

@@ -199,17 +199,26 @@ internal static class WrappedPictures
             Check(b.Length>=33 && TrialExtractor.WholeMedia(b)==".png");
             w=BinaryPrimitives.ReadInt32BigEndian(b.AsSpan(16));h=BinaryPrimitives.ReadInt32BigEndian(b.AsSpan(20));
         }else if(ext==".jpg"){(w,h)=HgJpeg.Dimensions(b);}
-        else{
-            Check(b.Length>=54 && b.AsSpan().StartsWith("BM"u8) && BitConverter.ToUInt32(b,2)==b.Length);
-            int dib=BitConverter.ToInt32(b,14),pos=BitConverter.ToInt32(b,10),bits=BitConverter.ToUInt16(b,28);
-            w=BitConverter.ToInt32(b,18);h=Math.Abs(BitConverter.ToInt32(b,22));
-            Check(dib>=40 && dib<=b.Length-14 && pos>=14+dib && pos<=b.Length && BitConverter.ToUInt16(b,26)==1 &&
-                bits is 1 or 4 or 8 or 24 or 32 && BitConverter.ToUInt32(b,30)==0 && ((long)w*bits+31)/32*4*h<=b.Length-pos);
-        }
+        else (w,h)=BitmapDimensions(b);
         Check(w>0 && h>0 && (long)w*h<=16*1024*1024);
         if(tag is "GGF" or "GEF"){int at=tag=="GEF"?4:0;Check(BitConverter.ToInt32(source,at)==w && BitConverter.ToInt32(source,at+4)==h);}
         token.ThrowIfCancellationRequested();
         return new(b,ext,w,h,HgJpeg.Decode(b,w,h),x,y,baseline);
+    }
+
+    internal static (int Width, int Height) BitmapDimensions(ReadOnlySpan<byte> bytes)
+    {
+        Check(bytes.Length >= 54 && bytes.StartsWith("BM"u8) && BinaryPrimitives.ReadUInt32LittleEndian(bytes[2..]) == bytes.Length);
+        int dib = BinaryPrimitives.ReadInt32LittleEndian(bytes[14..]);
+        int pixelsAt = BinaryPrimitives.ReadInt32LittleEndian(bytes[10..]);
+        int bits = BinaryPrimitives.ReadUInt16LittleEndian(bytes[28..]);
+        int width = BinaryPrimitives.ReadInt32LittleEndian(bytes[18..]);
+        long height = Math.Abs((long)BinaryPrimitives.ReadInt32LittleEndian(bytes[22..]));
+        Check(width > 0 && height > 0 && width * height <= LegacyPictures.MaxPixels &&
+            dib >= 40 && dib <= bytes.Length - 14 && pixelsAt >= 14 + dib && pixelsAt <= bytes.Length &&
+            BinaryPrimitives.ReadUInt16LittleEndian(bytes[26..]) == 1 && bits is 1 or 4 or 8 or 24 or 32 &&
+            BinaryPrimitives.ReadUInt32LittleEndian(bytes[30..]) == 0 && ((long)width * bits + 31) / 32 * 4 * height <= bytes.Length - pixelsAt);
+        return (width, (int)height);
     }
     internal static void Validate(string path,string tag,CancellationToken token,string? selectedRoot=null){
         if(tag==WebpImages.Tag)WebpImages.Validate(path,token);

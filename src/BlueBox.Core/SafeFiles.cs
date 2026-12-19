@@ -199,6 +199,48 @@ public static class SafeFiles
     public static string CopyRange(string input, long offset, long length, string target, CancellationToken token, byte xorKey = 0)
         => CopyRanges([new(input,offset,length)],target,token,xorKey);
 
+    // The caller holds the exact read handle used by the executable filter. Write
+    // into a fresh, private project tree; never reuse a pre-existing destination.
+    internal static string CopyNewIntakeFile(FileStream source, string target, CoCommitIo io,
+        ProjectAssetAliases? aliases, CancellationToken token)
+    {
+        target = CheckWritePath(target);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        using var output = new FileStream(target, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(CopyBufferBytes);
+        try
+        {
+            source.Position = 0;
+            long left = source.Length;
+            while (left > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                int count = (int)Math.Min(left, CopyBufferBytes);
+                source.ReadExactly(buffer.AsSpan(0, count));
+                io.Check(count);
+                output.Write(buffer, 0, count);
+                io.Copied(count);
+                hash.AppendData(buffer, 0, count);
+                left -= count;
+            }
+            output.Flush();
+            aliases?.Created(output);
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    internal static bool FatalIntakeIo(Exception error)
+    {
+        for (Exception? ex = error; ex != null; ex = ex.InnerException)
+        {
+            if (ex.HResult is unchecked((int)0x80070070) or unchecked((int)0x80070027)) return true;
+            if (CoCommitIo.Current != null && ex is IOException or UnauthorizedAccessException) return true;
+        }
+        return false;
+    }
+
     internal static string CopyRanges(IReadOnlyList<SourceRegion> regions,string target,CancellationToken token,byte xorKey=0)
     {
         target=CheckWritePath(target);
@@ -238,6 +280,7 @@ public static class SafeFiles
                                 for(int i=0;i<Math.Min(n,mask.Length-at);i++)buffer[i]^=mask[at+i];
                             }
                             region.BlockDecoder?.Invoke(buffer.AsSpan(0, n), token);
+                            CoCommitIo.Current?.Check(n);
                             dst.Write(buffer,0,n);
                             hash.AppendData(buffer,0,n);
                             left-=n;
@@ -247,18 +290,59 @@ public static class SafeFiles
                 finally { ArrayPool<byte>.Shared.Return(buffer); }
                 dst.Flush();
             }
-            token.ThrowIfCancellationRequested();
-            CheckWritePath(target);
-            var digest = Convert.ToHexString(hash.GetHashAndReset());
-            if (File.Exists(target))
-            {
-                if (new FileInfo(target).Length != length || HashFile(target) != digest)
-                    throw new IOException("目标已有不同内容，已保留原文件：" + target);
-            }
-            else File.Move(temp, target);
-            return digest;
+            return CompleteCopy(temp, target, length, hash, token);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    internal static string CopyPayload(Func<Stream> open, long length, string target, CancellationToken token)
+    {
+        if (length < 0) throw new InvalidDataException("条目长度无效。");
+        token.ThrowIfCancellationRequested();
+        target = CheckWritePath(target);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        string temp = target + "." + Guid.NewGuid().ToString("N") + ".part";
+        bool created = false;
+        try
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using (var input = open())
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(CopyBufferBytes);
+                try
+                {
+                    for (long left = length; left > 0;)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        int count = (int)Math.Min(left, CopyBufferBytes);
+                        input.ReadExactly(buffer.AsSpan(0, count));
+                        output.Write(buffer, 0, count);
+                        hash.AppendData(buffer, 0, count);
+                        left -= count;
+                    }
+                    if (input.ReadByte() != -1) throw new InvalidDataException("条目载荷长于目录声明值。");
+                }
+                finally { ArrayPool<byte>.Shared.Return(buffer); }
+            }
+            return CompleteCopy(temp, target, length, hash, token);
+        }
+        finally { if (created && File.Exists(temp)) File.Delete(temp); }
+    }
+
+    private static string CompleteCopy(string temporary, string target, long length, IncrementalHash hash, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        CheckWritePath(target);
+        string digest = Convert.ToHexString(hash.GetHashAndReset());
+        if (File.Exists(target))
+        {
+            if (new FileInfo(target).Length != length || HashFile(target) != digest)
+                throw new IOException("目标已有不同内容，已保留原文件：" + target);
+        }
+        else File.Move(temporary, target);
+        return digest;
     }
 
     public static string WriteNew(string target, byte[] bytes)

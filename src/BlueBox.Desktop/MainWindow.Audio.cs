@@ -9,6 +9,7 @@ public partial class MainWindow
     private DialogueLine? _previewLine;
     private AssetRecord? _previewAsset;
     private bool _bindingVoices;
+    private long _audioGeneration;
     private Task _audioTask = Task.CompletedTask;
 
     private void ClearPreview()
@@ -93,7 +94,16 @@ public partial class MainWindow
             line?.SetPreviewVoiceVerification(true);
             if (wave != null)
             {
-                AudioPreview.PlayWave(wave);
+                long generation = _audioGeneration;
+                AudioPreview.PlayWave(wave, () =>
+                {
+                    if (Dispatcher.HasShutdownStarted) return;
+                    _ = Dispatcher.InvokeAsync(() =>
+                    {
+                        if (generation == _audioGeneration && ReferenceEquals(project, _session) && !_closeRequested)
+                            AudioStatus.Text = "试听已结束 · " + Path.GetFileName(path);
+                    });
+                });
                 AudioStatus.Text = "正在播放：" + Path.GetFileName(path);
             }
             else if (line != null && line.VoicePaths.Count == 0)
@@ -122,6 +132,7 @@ public partial class MainWindow
 
     private void StopAudioCore()
     {
+        _audioGeneration++;
         var previous = _audioCancellation;
         _audioCancellation = null;
         previous?.Cancel();

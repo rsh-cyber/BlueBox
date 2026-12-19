@@ -8,7 +8,7 @@ internal static class StaticScenarioFiles
 {
     internal const string Renpy = "Ren'Py", Nscripter = "NScripter / ONScripter", Yuris = "YU-RIS / YPF";
     internal const string RpgMaker = "RPG Maker / RGSS", Artemis = "Artemis / PFS";
-    internal const string Nitroplus = "Nitroplus", Qlie = "QLIE", Entis = "Entis / GLS";
+    internal const string Nitroplus = "Nitroplus", Qlie = "QLIE", Entis = "Entis / GLS", Musica = "Musica / PAZ";
     internal static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
 
     internal static bool Supports(string engine) => engine is Renpy or Nscripter or Yuris or RpgMaker or SiglusGame.Engine ||
@@ -26,7 +26,7 @@ internal static class StaticScenarioFiles
             ? CatalogProfile(packages.Where(row => !row.Temporary && row.DirectoryReadable).Select(row => row.Format))
             : null;
 
-    internal static bool IsCatalogProfile(string profile) => profile is Artemis or Nitroplus or Qlie or Entis;
+    internal static bool IsCatalogProfile(string profile) => profile is Artemis or Nitroplus or Qlie or Entis or Musica;
     internal static bool NeedsOwnedSources(string profile) => profile == RpgMaker || IsCatalogProfile(profile);
     internal static bool RequiresCompleteArchiveCoverage(string profile) => profile is Nitroplus or Qlie or Entis;
 
@@ -36,6 +36,7 @@ internal static class StaticScenarioFiles
         "NPA" or "NPA-SG" or "NPK" or "PAK/NITRO+" => Nitroplus,
         "PACK/QLIE" => Qlie,
         "NOA" => Entis,
+        "PAZ" => Musica,
         _ => null,
     };
 
@@ -104,6 +105,7 @@ internal static class StaticScenarioFiles
         Nitroplus => member.EndsWith(".nss", StringComparison.OrdinalIgnoreCase),
         Qlie => member.EndsWith(".s", StringComparison.OrdinalIgnoreCase),
         Entis => Path.GetExtension(member).ToLowerInvariant() is ".srcxml" or ".xml" or ".csx",
+        Musica => member.EndsWith(".sc", StringComparison.OrdinalIgnoreCase),
         _ => false,
     };
 
@@ -201,6 +203,7 @@ internal sealed class StaticScenarioInventory
     private readonly bool renpyGameRoot;
     private readonly Dictionary<string, PackageCoverage> yurisOverlays;
     private readonly HashSet<string>? siglusLooseVoiceSources;
+    private readonly ILookup<string, string>? musicaFrames;
     internal string Profile { get; }
     internal bool HasCompleteArchiveCoverage { get; }
     internal bool HasCompleteYurisBase { get; }
@@ -242,6 +245,10 @@ internal sealed class StaticScenarioInventory
             .Select(row => StaticScenarioFiles.Member(row.Source)).OfType<string>().ToHashSet(StaticScenarioFiles.Names);
         Assets = project.Assets.Select(asset => (Member: LogicalName(asset), Asset: asset))
             .Where(entry => entry.Member != null).ToLookup(entry => entry.Member!, entry => entry.Asset, StaticScenarioFiles.Names);
+        if (profile == StaticScenarioFiles.Musica)
+            musicaFrames = Assets.Where(group => group.Key.StartsWith("anim/", StringComparison.OrdinalIgnoreCase) &&
+                    group.Key.LastIndexOf('/') > 4 && group.Any(asset => asset.Kind == "image" && IsArchiveAsset(asset)))
+                .ToLookup(group => group.Key[..group.Key.LastIndexOf('/')], group => group.Key, StaticScenarioFiles.Names);
     }
 
     internal bool IsArchiveAsset(AssetRecord asset) =>
@@ -316,6 +323,8 @@ internal sealed class StaticScenarioInventory
 
     internal AssetRecord[] Find(string path, string category)
     {
+        if (Profile == StaticScenarioFiles.Musica)
+            return Assets[path].Where(asset => IsArchiveAsset(asset) && MusicaScenario.MatchesBank(asset, category)).Take(2).ToArray();
         var enginePaths = Profile switch
         {
             StaticScenarioFiles.Nitroplus => NitroplusScenario.ResourceNames(path, category),
@@ -342,6 +351,8 @@ internal sealed class StaticScenarioInventory
             names = names.Concat(ResourceNames("sound/vo/" + path, suffixes));
         return names.SelectMany(name => Assets[name]).Take(2).ToArray();
     }
+
+    internal IEnumerable<string> MusicaFrames(string directory) => musicaFrames?[directory] ?? [];
 
     internal string SiglusVoiceMember(int number)
     {

@@ -167,12 +167,12 @@ internal static partial class LegacyArchives
             int end=at;
             while(end<=bytes.Length-2 && U16(bytes.AsSpan(end))!=0)end+=2;
             Check(end<=bytes.Length-2 && end>at && end-at<=1024);
-            string name=Unicode.GetString(bytes,at,end-at);at=end+2;
+            string name=Unicode.GetString(bytes,at,end-at).TrimStart('\\','/');at=end+2;
             var ext=Path.GetExtension(name).ToLowerInvariant();
             Storage codec=ext==".psp"?Storage.WillPsp:!models && ext is ".ws2" or ".json"?Storage.RotateTwo:Storage.Plain;
             r.Add(name,pos,length,codec);
         }
-        Check(at==bytes.Length);
+        Check(bytes.AsSpan(at).IndexOfAnyExcept((byte)0)<0);
     }
 
     private static void WillDirectory(DirectoryReader r)

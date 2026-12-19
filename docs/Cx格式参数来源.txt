@@ -1,3 +1,17 @@
 0.5.14 的 XP3 参数来自工作区保存的 GARbro Formats.dat，与独立实现一并嵌入 BlueBox.Core。Cx 共有 86 组等效参数，NekoWorks 有 2 组，分别覆盖 107 条与 9 条作品配置。scripts/ExportCxCatalog.py 从库中生成参数文件。以下为 Cx204-2F9 的单项出处。控制表 4,096 字节，SHA-256 为 6189a0f2e268a105c143a2a7b3cb096cb06514184b764acf665f7878b85cfb6d。
 参数对应 Manakashi no Yuri wa Akaku Somaru [DL]。数据来自本地 GARbro 格式数据库第 148 版中的该条目，官方格式数据库见 https://github.com/morkt/GARbro/blob/master/ArcFormats/Resources/Formats.dat 。随附上游许可。
 蓝匣通过自身的无符号算术表达式、XP3 索引和 Adler 校验实现读取，不加载旧工具或其程序集，也不运行游戏。
+
+TASK-067 的 Profiles/Xp3Modern.json 来自 GARbro2 2.0.0 随附的 Formats.dat v148。源库 SHA-256 为 BCD454F5CEBAA3528D5C2408A56268C82C2312A3186AF7A768CB8504DC1977CC。用 Xp3CxGarbroProfiles 读取 NRBF 数据记录，提取本批七类配置并按参数去重。36 组参数覆盖 37 条作品配置。
+Hx、Cx 和 YuzuSoft 算法参考 GARbro 的 MIT 许可代码，核对 GARbro2 本机 ArcFormats.dll 的静态 IL。实现文件保留相应版权与许可。Hx 格式目录里的名称哈希可结合原包同目录的伴随名表解析，缺少可核对的名称时保留条目编号。
+https://github.com/UserUnknownFactor/GARbro2
+https://github.com/morkt/GARbro/blob/master/ArcFormats/KiriKiri/YuzCrypt.cs
+https://github.com/kyororay/GARbro/blob/master/ArcFormats/KiriKiri/HxCrypt.cs
+
+TASK-068 的 Profiles/Xp3Classic.json 从 GARbro2 2.0.0 的 Formats.dat v148 提取。源库 SHA-256 与 TASK-067 相同。303 条经典作品配置按有效参数合并为 80 组。蓝匣在数据读取阶段报告库中登记的 51 类和每条记录的处理结果。两份 v148 各有 29 条传统 Cx 记录缺少内嵌控制表。
+经典载荷、阈值表、伴随名表和 cZLIB 参考 GARbro 的 MIT 源码，并核对本机 GARbro2 ArcFormats.dll 的静态 IL。相应实现文件保留版权与 MIT 许可。XorHash、Croix 和 Gensou 的参数走外置 JSON。Cz 的抽象条目滤镜由资源结构验真，并用于 Kiss 载荷的后处理。
+https://github.com/morkt/GARbro/blob/master/ArcFormats/KiriKiri/CryptAlgorithms.cs
+https://github.com/morkt/GARbro/blob/master/ArcFormats/KiriKiri/ArcXP3.cs
+https://github.com/morkt/GARbro/blob/master/ArcFormats/KiriKiri/ChainReactionCrypt.cs
+https://github.com/morkt/GARbro/blob/master/ArcFormats/KiriKiri/MoreCrypt.cs
+https://github.com/morkt/GARbro/blob/master/ArcFormats/KiriKiri/CzCrypt.cs

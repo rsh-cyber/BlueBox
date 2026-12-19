@@ -186,11 +186,12 @@ internal static class Task032WorkspaceTests
             client.Initialize();
             var tools = client.Request("tools/list").GetProperty("result").GetProperty("tools");
             var resources = client.Request("resources/list").GetProperty("result").GetProperty("resources");
-            Require(tools.GetArrayLength() == 13 && resources.GetArrayLength() == 7, "MCP workspace additions were not advertised.");
+            Require(tools.GetArrayLength() == Task031McpClient.ToolNames.Length && resources.GetArrayLength() == 7, "MCP workspace additions were not advertised.");
             var capabilities = client.Call("bluebox_capabilities").GetProperty("data");
             var operations = capabilities.GetProperty("operations");
-            Require(operations.GetArrayLength() == 13 && operations.EnumerateArray().Any(value => value.GetString() == "workspace"),
-                "Capabilities did not advertise the CLI workspace operation.");
+            Require(operations.GetArrayLength() == 36 && operations.EnumerateArray().Any(value => value.GetString() == "workspace") &&
+                operations.EnumerateArray().Any(value => value.GetString() == "kirikiri inspect"),
+                "Capabilities did not advertise the CLI workspace and Kirikiri inventory operations.");
             var mcp = capabilities.GetProperty("mcp");
             Require(mcp.GetProperty("tools").EnumerateArray().Select(value => value.GetString())
                     .SequenceEqual(tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString())) &&
@@ -209,7 +210,7 @@ internal static class Task032WorkspaceTests
         });
     }
 
-    private static string CopyCli(string portable)
+    internal static string CopyCli(string portable)
     {
         string source = Locate();
         Directory.CreateDirectory(portable);

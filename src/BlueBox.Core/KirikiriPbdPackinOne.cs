@@ -9,23 +9,6 @@ internal static class KirikiriPbdPackinOne
     private const int BlockWords = 16;
     private const int MaxExpansion = 16;
 
-    private static ReadOnlySpan<uint> BlakeInitialState =>
-        [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19];
-
-    private static ReadOnlySpan<byte> BlakeMessageOrder =>
-    [
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-        14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
-        11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
-        7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
-        9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
-        2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
-        12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
-        13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
-        6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
-        10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
-    ];
-
     internal static ReadOnlySpan<byte> Decode(ReadOnlySpan<byte> body, uint seed, ReadOnlySpan<byte> iv,
         ushort mode, CancellationToken token)
     {
@@ -149,28 +132,64 @@ internal static class KirikiriPbdPackinOne
     // RFC 7693 BLAKE2s-256 with the four seed bytes as its key.
     internal static void DeriveKey(uint seed, ReadOnlySpan<byte> iv, Span<byte> key)
     {
+        Span<byte> seedBytes = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(seedBytes, seed);
+        KirikiriBlake2s.Hash(iv, seedBytes, key);
+    }
+
+    private static InvalidDataException Invalid(string message) => new("PackinOne " + message);
+}
+
+// Shared RFC 7693 sequential BLAKE2s-256 for PackinOne and Hxv4 names.
+internal static class KirikiriBlake2s
+{
+    private const int BlockWords = 16;
+    private static ReadOnlySpan<uint> BlakeInitialState =>
+        [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19];
+
+    private static ReadOnlySpan<byte> BlakeMessageOrder =>
+    [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
+        11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
+        7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
+        9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
+        2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
+        12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
+        13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
+        6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
+        10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
+    ];
+
+    internal static void Hash(ReadOnlySpan<byte> data, ReadOnlySpan<byte> key, Span<byte> digest)
+    {
+        if (key.Length > 32 || digest.Length < 32) throw new ArgumentException("BLAKE2s key or digest length.");
         Span<uint> hash = stackalloc uint[8];
         BlakeInitialState.CopyTo(hash);
-        hash[0] ^= 0x01010420u; // Sequential mode, 4-byte key, 32-byte digest.
+        hash[0] ^= 0x01010020u | ((uint)key.Length << 8);
 
         Span<byte> padded = stackalloc byte[64];
-        padded.Clear();
-        BinaryPrimitives.WriteUInt32LittleEndian(padded, seed);
-        ulong length = (uint)padded.Length;
-        CompressBlake(hash, padded, length, iv.IsEmpty);
-        while (iv.Length > padded.Length)
-        {
-            length += (uint)padded.Length;
-            CompressBlake(hash, iv[..padded.Length], length, false);
-            iv = iv[padded.Length..];
-        }
-        if (!iv.IsEmpty)
+        ulong length = 0;
+        if (!key.IsEmpty)
         {
             padded.Clear();
-            iv.CopyTo(padded);
-            CompressBlake(hash, padded, length + (uint)iv.Length, true);
+            key.CopyTo(padded);
+            length = (uint)padded.Length;
+            CompressBlake(hash, padded, length, data.IsEmpty);
         }
-        for (int i = 0; i < hash.Length; i++) BinaryPrimitives.WriteUInt32LittleEndian(key[(i * 4)..], hash[i]);
+        while (data.Length > padded.Length)
+        {
+            length += (uint)padded.Length;
+            CompressBlake(hash, data[..padded.Length], length, false);
+            data = data[padded.Length..];
+        }
+        if (key.IsEmpty || !data.IsEmpty)
+        {
+            padded.Clear();
+            data.CopyTo(padded);
+            CompressBlake(hash, padded, length + (uint)data.Length, true);
+        }
+        for (int i = 0; i < hash.Length; i++) BinaryPrimitives.WriteUInt32LittleEndian(digest[(i * 4)..], hash[i]);
     }
 
     private static void CompressBlake(Span<uint> hash, ReadOnlySpan<byte> block, ulong length, bool last)
@@ -211,5 +230,4 @@ internal static class KirikiriPbdPackinOne
         v[b] = BitOperations.RotateRight(v[b] ^ v[c], 7);
     }
 
-    private static InvalidDataException Invalid(string message) => new("PackinOne " + message);
 }

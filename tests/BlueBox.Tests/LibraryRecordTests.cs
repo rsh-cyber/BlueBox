@@ -169,7 +169,9 @@ internal static class LibraryRecordTests
                 var open = CardButton(window, "OpenRecentRecordButton");
                 var delete = CardButton(window, "DeleteRecentRecordButton");
                 var buttons = Descendants(Cards(window)).OfType<Button>().ToArray();
-                Check(buttons.Length == 2 &&
+                var relocate = CardButton(window, "RelocateRecentRecordButton");
+                Check(buttons.Length == 3 && relocate.Focusable && AutomationProperties.GetName(relocate) == "重新定位 " + project.Title &&
+                    !Descendants(open).Contains(relocate) && !Descendants(delete).Contains(relocate) &&
                     !Descendants(open).Contains(delete) && !Descendants(delete).Contains(open),
                     "资源卡没有独立的打开和删除记录按钮");
                 Check(AutomationProperties.GetName(delete) == "删除记录 " + project.Title && delete.Focusable &&

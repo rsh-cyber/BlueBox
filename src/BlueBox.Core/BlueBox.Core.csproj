@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+<ItemGroup>
+  <Content Include="../../docs/工具库/官方工具库.sqlite3" Link="工具库/官方工具库.sqlite3"
+           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+</ItemGroup>
 <ItemGroup><EmbeddedResource Include="PortableUpdateRunner.ps1" LogicalName="BlueBox.PortableUpdateRunner" /></ItemGroup>
 <ItemGroup><EmbeddedResource Include="Profiles/TopCatKeys.json" WithCulture="false" LogicalName="BlueBox.TopCatKeys"/></ItemGroup>
 <ItemGroup><EmbeddedResource Include="Profiles/TacticsProfiles.json" WithCulture="false" LogicalName="BlueBox.TacticsProfiles"/></ItemGroup>
@@ -45,10 +49,13 @@
 <ItemGroup><EmbeddedResource Include="Profiles/Cx204-2F9.bin" LogicalName="BlueBox.Cx204-2F9"/></ItemGroup>
 <ItemGroup><EmbeddedResource Include="Profiles/Xp3Cx.json" LogicalName="BlueBox.Xp3Cx"/></ItemGroup>
 <ItemGroup><EmbeddedResource Include="Profiles/Xp3Neko.json" LogicalName="BlueBox.Xp3Neko"/></ItemGroup>
+<ItemGroup><EmbeddedResource Include="Profiles/Xp3Modern.json" LogicalName="BlueBox.Xp3Modern"/></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Profiles/Xp3Classic.json" LogicalName="BlueBox.Xp3Classic"/></ItemGroup>
 <ItemGroup>
   <PackageReference Include="NVorbis" Version="0.10.5"/>
   <PackageReference Include="ZstdSharp.Port" Version="0.9.1"/>
   <InternalsVisibleTo Include="BlueBox.Tests"/>
+    <InternalsVisibleTo Include="BlueBox"/>
   <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.26.0"/>
   <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.15"/>
   <PackageReference Include="Tokenizers.HuggingFace" Version="3.23.1"/>
@@ -67,5 +74,6 @@
     <EmbeddedResource Include="../../vendor/fsb5-vorbis-setups/setup-packets.bin.gz" LogicalName="BlueBox.Fsb5VorbisSetups" WithCulture="false"/>
     <Content Include="../../vendor/fsb5-vorbis-setups/fsb5-vorbis-NOTICES.txt;../../vendor/fsb5-vorbis-setups/fsb5-vorbis-source.json" Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest"/>
     <Content Include="Licenses/bcdec.txt" Link="licenses/bcdec.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+    <Content Include="Licenses/garbro2.txt" Link="licenses/garbro2.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
   </ItemGroup>
 </Project>

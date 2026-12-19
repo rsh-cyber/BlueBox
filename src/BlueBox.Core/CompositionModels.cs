@@ -9,6 +9,10 @@ public sealed class CompositionRecipe
     public string Name { get; set; } = "立绘";
     public string Method { get; set; } = "alpha";
     public string Source { get; set; } = "user-confirmed";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PbdTableAssetId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PbdTableSha256 { get; set; }
     public string BaseAssetId { get; set; } = "";
     public string OverlayAssetId { get; set; } = "";
     public string BaseSha256 { get; set; } = "";

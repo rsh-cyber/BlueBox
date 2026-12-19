@@ -22,7 +22,7 @@ internal static partial class LegacyPictures
         return null;
     }
 
-    private static (byte[] Body, string Ext) ReadLiveMakerGal(byte[] input, CancellationToken token)
+    private static (byte[] Body, string Ext) ReadLiveMakerGal(byte[] input, CancellationToken token, bool singleRaster = false)
     {
         Need(LiveMakerImageCandidate(input) == "GAL");
         int headerSize = I(input, 7), version = input[6] - '0' + 100;
@@ -35,6 +35,7 @@ internal static partial class LegacyPictures
         int layers = frame.Int32();
         int width = frame.Int32(), height = frame.Int32(), depth = frame.Int32();
         Need(layers is > 0 and <= 1024 && width == I(input, 15) && height == I(input, 19) && depth == I(input, 23));
+        if (singleRaster && (I(input, 27) != 1 || layers != 1)) throw MultipleRasters();
         Need(depth is 8 or 24 or 32);
         byte[] palette = [];
         if (depth == 8)
@@ -64,7 +65,7 @@ internal static partial class LegacyPictures
         return Encode(width, height, image!.Bgra, token);
     }
 
-    internal static GaleXFrame[] ReadGaleXFrames(ReadOnlySpan<byte> input, CancellationToken token)
+    internal static GaleXFrame[] ReadGaleXFrames(ReadOnlySpan<byte> input, CancellationToken token, bool singleRaster = false)
     {
         Need(input.Length > 12 && input.StartsWith("GaleX200"u8));
         int headerSize = I(input, 8);
@@ -103,6 +104,7 @@ internal static partial class LegacyPictures
         int w = GaleAttribute(root, "Width"), h = GaleAttribute(root, "Height"), depth = GaleAttribute(root, "Bpp");
         _ = PixelCount(w, h);
         Need(count is > 0 and <= 4096 && compression is 0 or 1 && depth is 8 or 24 or 32);
+        if (singleRaster && count != 1) throw MultipleRasters();
         var frames = new GaleXFrame[count];
         int cursor = 12 + headerSize, at = 0;
         foreach (var frame in root.Elements("Frame"))
@@ -112,6 +114,7 @@ internal static partial class LegacyPictures
             int layerCount = GaleAttribute(layers, "Count");
             Need(at < count && layerCount is > 0 and <= 1024 && GaleAttribute(layers, "Width") == w &&
                 GaleAttribute(layers, "Height") == h && GaleAttribute(layers, "Bpp") == depth);
+            if (singleRaster && layerCount != 1) throw MultipleRasters();
             byte[] palette = [];
             if (depth == 8)
             {
@@ -152,9 +155,9 @@ internal static partial class LegacyPictures
         return at + 4 + size;
     }
 
-    private static (byte[] Body, string Ext) ReadLiveMakerGalX(byte[] input, CancellationToken token)
+    private static (byte[] Body, string Ext) ReadLiveMakerGalX(byte[] input, CancellationToken token, bool singleRaster = false)
     {
-        var frame = ReadGaleXFrames(input, token)[0];
+        var frame = ReadGaleXFrames(input, token, singleRaster)[0];
         var image = DecodeGaleXFrame(input.AsSpan(frame.Offset, frame.Length), frame, token);
         return Encode(image.Width, image.Height, image.Bgra, token);
     }

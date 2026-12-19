@@ -150,7 +150,7 @@ internal static class Task039bStandPresetTests
         }
     }
 
-    private static byte[] EncodeTextStream(string text, byte mode)
+    internal static byte[] EncodeTextStream(string text, byte mode)
     {
         byte[] plain = Encoding.Unicode.GetBytes(text);
         byte[] header = [0xfe, 0xfe, mode, 0xff, 0xfe];

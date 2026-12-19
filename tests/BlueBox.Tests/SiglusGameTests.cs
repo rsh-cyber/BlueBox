@@ -369,7 +369,7 @@ internal static class SiglusGameTests
         return data;
     }
 
-    private static byte[] DisplayScene(string speaker, string line, string narrator, bool reorder = false) =>
+    internal static byte[] DisplayScene(string speaker, string line, string narrator, bool reorder = false) =>
         SiglusScenarioTests.Scene([speaker, "\uA887", line, narrator], writer =>
         {
             Op(1, 10); Op(8);

@@ -7,6 +7,8 @@ Use a new output directory. A full package needs the extracted llama-server
 Windows x64 distribution (including its accompanying DLLs and licenses) from
 -LlamaDir, BLUEBOX_LLAMA_DIR, or vendor/llama-win-x64, and FFmpeg from -FFmpegDir,
 BLUEBOX_FFMPEG_DIR, or the local tools directory.
+Pass the production Build-CoWorker.ps1 output using -CoWorkerDir to bundle
+the x86 helper and its receipt in both packages. Omit it for a build without it.
 
 The first supported update baseline is the standalone 1.0.0 installation.
 -MinSupportedVersion defaults to 1.0.0. Raise it when an older supported
@@ -21,6 +23,10 @@ relative to the installation. Both options are verified in the signed manifest.
 If GitHub uses different asset filenames, provide the published names with
 -PatchAssetName and -FullAssetName. This only changes the signed download URLs.
 Offline builds can set BLUEBOX_RESTORE_SOURCES and BLUEBOX_RESTORE_FALLBACK_FOLDERS.
+Use -PortableOnly -OutputDir <new folder> -Version <semver> -SourceRevisionId <git hash>
+for a local review build. This mode never reads a key, creates ZIPs or signs a manifest.
+Add -StripBlindTestDocs only for the final portable review. Keep it off for the source
+passed to Update-Yi3.ps1 so the blind package retains its round instructions.
 .EXAMPLE
 .\scripts\PublishRelease.ps1 -NotesFile .\changes.md -MinSupportedVersion 1.0.0 -LlamaDir .\vendor\llama-win-x64
 #>
@@ -34,16 +40,31 @@ param(
     [switch]$SkipFullPackage,
     [string]$LlamaDir = $env:BLUEBOX_LLAMA_DIR,
     [string]$FFmpegDir = $env:BLUEBOX_FFMPEG_DIR,
+    [string]$CoWorkerDir,
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9._-]*\.zip\z')][string]$PatchAssetName,
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9._-]*\.zip\z')][string]$FullAssetName,
     [AllowEmptyCollection()][ValidateSet('llama', 'ffmpeg', 'e5')][string[]]$IncludeTools,
-    [AllowEmptyCollection()][string[]]$RemovedFiles
+    [AllowEmptyCollection()][string[]]$RemovedFiles,
+    [switch]$PortableOnly,
+    [switch]$StripBlindTestDocs,
+    [string]$Version,
+    [ValidatePattern('\A[0-9A-Fa-f]{7,64}\z')][string]$SourceRevisionId
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$version = ([xml][IO.File]::ReadAllText((Join-Path $repo 'Directory.Build.props'), $utf8)).SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
+if ($StripBlindTestDocs -and !$PortableOnly) { throw 'StripBlindTestDocs requires PortableOnly.' }
+if ($PortableOnly) {
+    if (!$OutputDir -or !$Version -or !$SourceRevisionId -or $SkipFullPackage -or $PSBoundParameters.ContainsKey('PrivateKeyPath')) {
+        throw 'PortableOnly requires OutputDir, Version and SourceRevisionId and precludes patch-only or signing options.'
+    }
+} else {
+    if ($PSBoundParameters.ContainsKey('Version') -or $PSBoundParameters.ContainsKey('SourceRevisionId')) {
+        throw 'Version and SourceRevisionId overrides require PortableOnly.'
+    }
+    $version = ([xml][IO.File]::ReadAllText((Join-Path $repo 'Directory.Build.props'), $utf8)).SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
+}
 $versionPattern = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\z'
 
 function Read-ReleaseVersion([string]$Value, [string]$Source) {
@@ -100,8 +121,10 @@ if (!$OutputDir) { $OutputDir = Join-Path $repo "release/publish-v$version" }
 $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 $OutputDir = [IO.Path]::GetFullPath($OutputDir).TrimEnd('\', '/')
 if (Test-Path -LiteralPath $OutputDir) { throw 'OutputDir already exists. Choose a new directory for the verified release assets.' }
-$key = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PrivateKeyPath)
-if (!(Test-Path -LiteralPath $key -PathType Leaf)) { throw 'The release signing private key file is missing.' }
+if (!$PortableOnly) {
+    $key = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PrivateKeyPath)
+    if (!(Test-Path -LiteralPath $key -PathType Leaf)) { throw 'The release signing private key file is missing.' }
+}
 
 $downloadBase = "https://github.com/rsh-cyber/BlueBox/releases/download/v$version"
 $releasePage = "https://github.com/rsh-cyber/BlueBox/releases/tag/v$version"
@@ -115,6 +138,10 @@ $toolUpdates = @($normalizedTools | Where-Object { $_ } | Select-Object -Unique)
 $needLlama = !$SkipFullPackage -or 'llama' -in $toolUpdates
 $needFFmpeg = !$SkipFullPackage -or 'ffmpeg' -in $toolUpdates
 $needE5 = !$SkipFullPackage -or 'e5' -in $toolUpdates
+if (($RemovedFiles -contains 'tools/co-worker/BlueBox.CoWorker.x86.exe') -xor
+    ($RemovedFiles -contains 'tools/co-worker/source.json')) {
+    throw 'Remove the co-worker and its receipt together.'
+}
 
 function Assert-SafeParents([string]$Path) {
     for ($ancestor = $Path; $ancestor; $ancestor = [IO.Path]::GetDirectoryName($ancestor)) {
@@ -140,6 +167,52 @@ function Get-PublishFiles([string]$Root) {
         }
     }
 }
+
+# Only edit the disposable portable staging tree, after the desktop/CLI join.
+# Keep a literal allowlist so that new round guidance requires explicit review.
+function Remove-BlindTestDocs([string]$Root) {
+    $remove = @{
+        'SKILL.md' = @(
+            '盲测仅查随包官方通用工具，禁止历史资料和本机工具读写。'
+            '，盲测仍保留 `--round <本轮ID>`'
+            '盲测下跳过兼容库查询，`compatibilitySkipped` 为真。'
+            '，盲测须使用本轮证据目录'
+            '盲测遵守指定资料边界。'
+            '盲测包内启动的 MCP 使用该轮独立状态目录，以 `bluebox_workspace` 返回的 `data.blindWorkspace` 和 `data.settingsPath` 为准。'
+        )
+        'examples/workflows.md' = @(
+            '盲测仅查官方通用工具，禁止查看本机工具和兼容性历史。'
+            '，盲测保留本轮启动前缀'
+            '盲测时把这两处 `--receipts $receipts` 换成同一轮的 `--round <轮次> --receipts auto`，脚本在 work 内，清单在 staging 内。'
+            '盲测用 `--round <本轮ID> --receipts auto`，`$statementPath` 指向本轮 work 下的 JSON 文件。'
+            '，盲测时跳过'
+        )
+        'references/project_schema.md' = @(
+            '盲测基线须位于本轮 work 或 project 子目录内，且实际执行入口及核心指纹均匹配当前包。'
+            '，盲测未命中仅代表本轮可见范围'
+        )
+    }
+    $docs = Join-Path $Root 'skill'
+    Assert-SafeParents $docs
+    Assert-RequiredFiles $docs @($remove.Keys)
+    $updates = [ordered]@{}
+    foreach ($file in Get-PublishFiles $docs) {
+        if ($file.Name -notlike '*.md') { continue }
+        $original = [IO.File]::ReadAllText($file.Path, $utf8)
+        $text = $original
+        if ($file.Name -eq 'SKILL.md') { $text = $text.Replace('普通版与盲测版都省略', '省略') }
+        foreach ($fragment in $remove[$file.Name]) { $text = $text.Replace($fragment, '') }
+        if ($text -match '盲测|yi3|--round|blindWorkspace|--new-round|BLUEBOX_ROUND|blind-test') {
+            throw "Unreviewed blind-test guidance in skill/$($file.Name). Review before packaging."
+        }
+        if ($text -cne $original) { $updates[$file.Path] = $text }
+    }
+    foreach ($path in $updates.Keys) {
+        [IO.File]::WriteAllText($path, $updates[$path], $utf8)
+        Write-Verbose "Stripped blind-test guidance from $path"
+    }
+}
+
 
 function Get-PatchAssetInventory([string]$Root, [object[]]$Files) {
     $appAssets = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -182,7 +255,9 @@ function Get-PatchAssetInventory([string]$Root, [object[]]$Files) {
 }
 
 function Test-PatchFile([string]$Name, [object]$Inventory) {
-    if ($Name -match '^(skill|licenses|引擎库|tools/webp)/') { return $true }
+    # Application assets like WebP. Older clients don't recognize new allowedToolUpdates values.
+    if ($Name -in 'tools/co-worker/BlueBox.CoWorker.x86.exe','tools/co-worker/source.json') { return $true }
+    if ($Name -match '^(skill|licenses|引擎库|工具库|tools/webp)/') { return $true }
     if ($Name -match '^tools/student(?:/|$)') { return $false }
     if ($Name -match '^(models|tools/llama|tools/ffmpeg)(?:/|$)') {
         return ('llama' -in $toolUpdates -and $Name -like 'tools/llama/*') -or
@@ -200,6 +275,19 @@ function Test-PatchFile([string]$Name, [object]$Inventory) {
     if ($slash -ge 0 -and $Inventory.SatelliteRoots.Contains($Name.Substring(0, $slash))) { return $false }
     if ($Name -like '*.dll') { return $Name -notlike '*.resources.dll' }
     return $slash -lt 0 -and $Name -match '^(BlueBox|bluebox-cli|格式兼容清单)|^使用说明\.txt$'
+}
+
+function Copy-CoWorker([string]$Source, [string]$Desktop) {
+    $sourceRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source)
+    Assert-SafeParents $sourceRoot
+    $destination = Join-Path $Desktop 'tools/co-worker'
+    Assert-SafeParents $destination
+    [void][IO.Directory]::CreateDirectory($destination)
+    foreach ($name in 'BlueBox.CoWorker.x86.exe','source.json') {
+        $inputFile = Join-Path $sourceRoot $name
+        Assert-SafeParents $inputFile
+        [IO.File]::Copy($inputFile, (Join-Path $destination $name))
+    }
 }
 
 function Assert-RequiredFiles([string]$Root, [string[]]$Names) {
@@ -249,11 +337,10 @@ function Get-PackageMetadata([string]$Directory, [string]$FileName, [string]$Ass
     }
 }
 
-$localSdk = 'D:\gal解包\04_工具\dotnet-10\dotnet.exe'
-if (Test-Path -LiteralPath $localSdk -PathType Leaf) { $dotnet = $localSdk }
+$localSdk = $env:BLUEBOX_DOTNET_EXE
+if ($localSdk -and (Test-Path -LiteralPath $localSdk -PathType Leaf)) { $dotnet = $localSdk }
 else { $dotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop).Source }
-$fallback = @($env:BLUEBOX_RESTORE_FALLBACK_FOLDERS -split ';') +
-    @($env:NUGET_PACKAGES, 'D:\gal解包\05_独立产品\蓝匣\.packages')
+$fallback = @($env:BLUEBOX_RESTORE_FALLBACK_FOLDERS -split ';') + @($env:NUGET_PACKAGES)
 $fallback = @($fallback | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique)
 
 if ($needLlama) {
@@ -269,7 +356,7 @@ if ($needLlama) {
     }
 }
 if ($needFFmpeg) {
-    if (!$FFmpegDir) { $FFmpegDir = 'D:\gal解包\04_工具\FFmpeg' }
+    if (!$FFmpegDir) { $FFmpegDir = Join-Path $repo 'vendor/ffmpeg' }
     $FFmpegDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FFmpegDir).TrimEnd('\', '/')
     Assert-SafeParents $FFmpegDir
     Assert-RequiredFiles $FFmpegDir @('ffmpeg.exe', 'ffprobe.exe', 'LICENSE', 'README.txt', 'build-info.txt')
@@ -309,6 +396,7 @@ try {
     if ($fallback.Count) { $publishArgs += '-p:RestoreFallbackFolders=' + ($fallback -join '%3B') }
     if ($env:BLUEBOX_RESTORE_SOURCES) { $publishArgs += '-p:RestoreSources=' + $env:BLUEBOX_RESTORE_SOURCES.Replace(';', '%3B') }
     if ($needFFmpeg) { $publishArgs += "-p:BlueBoxFFmpegDir=$FFmpegDir" }
+    if ($PortableOnly) { $publishArgs += @("-p:Version=$Version", "-p:SourceRevisionId=$SourceRevisionId") }
     Push-Location -LiteralPath $repo
     try {
         & $dotnet publish 'src/BlueBox.Desktop/BlueBox.Desktop.csproj' @publishArgs -o $desktop
@@ -316,13 +404,15 @@ try {
         & $dotnet publish 'src/BlueBox.Cli/BlueBox.Cli.csproj' @publishArgs -o $cli
         if ($LASTEXITCODE -ne 0) { throw 'CLI publish failed.' }
     } finally { Pop-Location }
+    # The join checks Test-PortableIntegrity on the final staged pair before creating any ZIPs.
+    if ($CoWorkerDir) { Copy-CoWorker $CoWorkerDir $desktop }
     & (Join-Path $PSScriptRoot 'JoinPortablePublish.ps1') -Desktop $desktop -Cli $cli | Out-Host
 
     Assert-RequiredFiles $desktop @(
         'BlueBox.exe', 'BlueBox.dll', 'BlueBox.Core.dll', 'bluebox-cli.exe', 'bluebox-cli.dll',
         'BlueBox.deps.json', 'bluebox-cli.deps.json', 'BlueBox.runtimeconfig.json', 'bluebox-cli.runtimeconfig.json',
         '使用说明.txt', '格式兼容清单.json', '格式兼容清单说明.txt', 'tools/webp/dwebp.exe',
-        'skill/SKILL.md', 'licenses/nvorbis-0.10.5-LICENSE', '引擎库/引擎库.sqlite3')
+        'skill/SKILL.md', 'licenses/nvorbis-0.10.5-LICENSE', '引擎库/引擎库.sqlite3', '工具库/官方工具库.sqlite3')
 
     if ($needLlama) {
         $llamaDestination = Join-Path $desktop 'tools/llama'
@@ -337,6 +427,22 @@ try {
     if ($needE5) { Assert-RequiredFiles $desktop @('models/e5/model_int8.onnx', 'models/e5/tokenizer.json') }
     if (!$SkipFullPackage) {
         Assert-RequiredFiles $desktop @('hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll', 'PresentationFramework.dll')
+    }
+
+    if ($PortableOnly) {
+        foreach ($name in 'BlueBox.exe','BlueBox.dll','bluebox-cli.exe','bluebox-cli.dll','BlueBox.Core.dll') {
+            $actual = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $desktop $name)).ProductVersion
+            if ($actual -cne "$Version+$SourceRevisionId") { throw "Unexpected review version for $name ($actual)" }
+        }
+        foreach ($name in 'Data', 'BlueBox.blind-test') {
+            if (Test-Path -LiteralPath (Join-Path $desktop $name)) { throw "Unexpected review content: $name" }
+        }
+        if ($StripBlindTestDocs) { Remove-BlindTestDocs $desktop }
+        & (Join-Path $PSScriptRoot 'Test-PortableIntegrity.ps1') -PackageRoot $desktop | Out-Host
+        Assert-SafeParents $parent
+        [IO.Directory]::Move($desktop, $OutputDir)
+        Write-Output "Verified portable review build $Version+$SourceRevisionId in $OutputDir"
+        return
     }
 
     $allFiles = @(Get-PublishFiles $desktop | Where-Object { $_.Name -notmatch '^models(?:$|/(?!e5(?:/|$)))' })

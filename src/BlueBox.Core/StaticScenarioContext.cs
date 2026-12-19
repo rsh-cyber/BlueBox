@@ -41,7 +41,7 @@ internal sealed class StaticScenarioContext
         this.report = report;
         Token = token;
         inventory = new(project, profile);
-        limitCatalogRecords = StaticScenarioFiles.RequiresCompleteArchiveCoverage(profile) || profile == SiglusGame.Engine;
+        limitCatalogRecords = StaticScenarioFiles.RequiresCompleteArchiveCoverage(profile) || profile is SiglusGame.Engine or StaticScenarioFiles.Musica;
         audio = new(project.Root, token);
         if (profile == StaticScenarioFiles.Artemis) artemisTiles = new(project, token);
         Sources = LoadSources();
@@ -69,6 +69,9 @@ internal sealed class StaticScenarioContext
                 case StaticScenarioFiles.Nitroplus: NitroplusScenario.Read(context); break;
                 case StaticScenarioFiles.Entis: EntisScenario.Read(context); break;
                 case StaticScenarioFiles.Qlie: QlieScenario.Read(context); break;
+                case StaticScenarioFiles.Musica:
+                    if (MusicaScenario.Read(context)) ProjectRepository.WriteAssetIndex(project);
+                    break;
                 case SiglusGame.Engine: SiglusProjectScenario.Read(context); break;
             }
         }
@@ -248,6 +251,8 @@ internal sealed class StaticScenarioContext
     }
 
     internal string SiglusVoiceMember(int number) => inventory.SiglusVoiceMember(number);
+
+    internal IEnumerable<string> MusicaFrames(string directory) => inventory.MusicaFrames(directory);
 
     internal bool HasCompleteSiglusSceneLayers(int original, int patch)
     {

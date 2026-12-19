@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Text;
 
 namespace BlueBox.Core;
 
@@ -286,40 +287,119 @@ internal static partial class LegacyArchives
         }
     }
 
+    private static readonly Encoding InterheartNameFallback = Encoding.GetEncoding(932,
+        EncoderFallback.ExceptionFallback, new DecoderReplacementFallback("\uFFFD"));
+
     private static void InterheartPack(DirectoryReader r)
     {
-        uint field=r.Dword(0);int count=Count(field&0x7fffffff);
-        if((field&0x80000000)!=0)
+        uint field = r.Dword(0);
+        if ((field & 0x20000000) != 0)
+            throw new InvalidDataException($"FPK 文件头 0x{field:X8} 含 0x20000000 扩展标志，目录结构待真实样本核验。");
+
+        int count = Count(field & 0x7fffffff);
+        bool encrypted = (field & 0x80000000) != 0;
+        if (encrypted)
         {
-            long start=r.Dword(r.Length-4);
-            Check(start>=4 && start+count*36L<=r.Length-8);
-            byte[] mask=r.Read(r.Length-8,4),index=r.Read(start,count*36);
-            for(int i=0;i<index.Length;i++)index[i]^=mask[i&3];
-            Parse(index,36,24,4,start);
+            long footer = r.Length - 8;
+            if (footer < 4) throw new InvalidDataException("FPK 加密目录缺少完整的尾部索引信息。");
+            long start = r.Dword(r.Length - 4);
+            int indexSize = count * 36;
+            long end = start + indexSize;
+            if (start < 4 || end > footer) throw new InvalidDataException("FPK 加密索引范围超出尾部边界。");
+
+            byte[] mask = r.Read(footer, 4), index = r.Read(start, indexSize);
+            for (int i = 0; i < index.Length; i++) index[i] ^= mask[i & 3];
+            Parse(index, 36, 24, start, end, footer);
             return;
         }
-        foreach(int width in new[]{16,24})
-        {
-            try
-            {
-                int size=(width+8)*count;
-                Parse(r.Read(4,size),width+8,width,4L+size,r.Length);return;
-            }
-            catch(Exception e) when(e is InvalidDataException or System.Text.DecoderFallbackException)
-            {r.Rows.Clear();}
-        }
-        Check(false);
 
-        void Parse(byte[] bytes,int stride,int nameLength,long min,long max)
+        Entry[]? shortRows = null;
+        InvalidDataException? shortError = null;
+        try
         {
-            for(int i=0;i<count;i++)
-            {
-                var row=bytes.AsSpan(i*stride,stride);
-                long pos=U32(row),size=U32(row[4..]);Check(pos>=min && pos<=max-size);
-                var mode=size>8 && At(r.Read(pos,4),"ZLC2"u8)?Storage.FpkZlc:Storage.Plain;
-                r.Add(CString(row.Slice(8,nameLength)),pos,size,mode);
-            }
+            if (!ParsePlain(16) || r.Rows[0].Offset < 4 + count * 32L) return;
+            shortRows = r.Rows.ToArray();
         }
+        catch (InvalidDataException error) { shortError = error; }
+
+        r.Rows.Clear();
+        try
+        {
+            // A recognized extension in a longer name distinguishes it from padding
+            // when both directory layouts otherwise validate.
+            if (ParsePlain(24) || shortRows == null) return;
+        }
+        catch (InvalidDataException error)
+        {
+            if (shortError != null)
+                throw new InvalidDataException($"FPK 明文目录的两种文件名宽度均未通过验证（16 字节 {shortError.Message}；24 字节 {error.Message}）。");
+        }
+        r.Rows.Clear();
+        r.Rows.AddRange(shortRows!);
+
+        bool ParsePlain(int nameWidth)
+        {
+            int stride = nameWidth + 8;
+            int size = stride * count;
+            long end = 4 + size;
+            if (end > r.Length) throw new InvalidDataException("索引表超出文件长度。");
+            return Parse(r.Read(4, size), stride, nameWidth, 4, end, r.Length);
+        }
+
+        bool Parse(byte[] bytes, int stride, int nameLength, long indexStart, long indexEnd, long dataEnd)
+        {
+            bool widthEvidence = false;
+            for (int i = 0; i < count; i++)
+            {
+                r.Cancellation.ThrowIfCancellationRequested();
+                var row = bytes.AsSpan(i * stride, stride);
+                var name = row.Slice(8, nameLength);
+                long pos = U32(row), size = U32(row[4..]);
+                if (encrypted && pos == 0 && size == 0 && name[0] == 0) continue;
+
+                long end = pos + size;
+                if (pos > r.Length - size || (!encrypted && pos < indexEnd) ||
+                    (encrypted && size > 0 && (end > dataEnd || (pos < indexEnd && end > indexStart))))
+                    throw new InvalidDataException($"FPK 第 {i + 1} 个条目的载荷范围超出边界或与索引重叠（偏移 {pos}，长度 {size}）。");
+
+                string decoded = InterheartName(name);
+                if (!encrypted && !widthEvidence && !name[..16].Contains((byte)0))
+                    widthEvidence = nameLength == 16 || name[16] != 0 && FpkKnownExtension(decoded) &&
+                        !FpkKnownExtension(InterheartNameFallback.GetString(name[..16]).TrimEnd(' ', '.'));
+
+                var mode = size > 8 && At(r.Read(pos, 4), "ZLC2"u8) ? Storage.FpkZlc : Storage.Plain;
+                r.Add(decoded, pos, size, mode);
+            }
+            return widthEvidence;
+        }
+    }
+
+    private static bool FpkKnownExtension(string name) => Path.GetExtension(name).ToLowerInvariant() is
+        ".bmp" or ".kg" or ".ogg" or ".scr" or ".spt" or ".txt" or ".dat" or ".png" or ".wav";
+
+    private static string InterheartName(ReadOnlySpan<byte> encoded)
+    {
+        string name;
+        try { name = CString(encoded); }
+        catch (DecoderFallbackException) { name = CString(encoded, encoding: InterheartNameFallback); }
+
+        if (name.EndsWith('/') || name.EndsWith('\\') || name.Any(char.IsControl))
+            throw new InvalidDataException("FPK 条目名称包含非法路径字符。");
+        string[] parts = name.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            parts[i] = parts[i].TrimEnd(' ', '.');
+            if (parts[i].Length == 0) throw new InvalidDataException("FPK 条目名称包含空路径段或目录引用。");
+
+            // Win32 also reserves device names with spaces before the extension.
+            int dot = parts[i].IndexOf('.');
+            string stem = (dot < 0 ? parts[i] : parts[i][..dot]).TrimEnd(' ');
+            if (stem.ToUpperInvariant() is "CONIN$" or "CONOUT$" or "CLOCK$")
+                throw new InvalidDataException("FPK 条目名称使用了系统保留名称。");
+            if (dot > 0 && parts[i][dot - 1] == ' ')
+                CatalogArchives.SafeName(stem);
+        }
+        return string.Join('/', parts);
     }
 
     private static byte[] RestoreFpk(byte[] bytes,CancellationToken token)

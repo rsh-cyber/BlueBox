@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace BlueBox.Core;
 
@@ -14,7 +15,8 @@ internal sealed record PatchSnapshot(int SchemaVersion, string ProjectId, string
 internal sealed record PatchRollbackArchive(int SchemaVersion, string ProjectId, string OperationId,
     PatchIndexBackup[] BackupFiles);
 internal sealed record PatchJournal(int SchemaVersion, string ProjectId, string OperationId, string Operation,
-    PatchSnapshotReference[] Snapshots, string? BeforeRollbackSha256 = null);
+    PatchSnapshotReference[] Snapshots, string? BeforeRollbackSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RestoredProjectSha256 = null);
 
 internal sealed class CoExtractionPatchSnapshots(string projectRoot)
 {
@@ -111,14 +113,15 @@ internal sealed class CoExtractionPatchSnapshots(string projectRoot)
         return sha;
     }
 
-    internal PatchSnapshot ReadSnapshot(PatchSnapshotReference reference, string projectId, CancellationToken token)
+    internal PatchSnapshot ReadSnapshot(PatchSnapshotReference reference, string projectId, CancellationToken token,
+        bool verifyBackups = true)
     {
         string directory = SnapshotPath(reference.Id);
         var snapshot = ReadControl<PatchSnapshot>(Checked(directory, SnapshotJson, directory: false), reference.Sha256, token);
         if (snapshot.SchemaVersion != 1 || snapshot.ProjectId != projectId || snapshot.SnapshotId != reference.Id ||
             snapshot.PatchId != reference.Id || snapshot.Summary == null || snapshot.AddedFiles == null)
             throw new InvalidDataException("回滚快照与当前项目或补丁不匹配。");
-        VerifyBackups(directory, snapshot.BackupFiles, projectId, token);
+        if (verifyBackups) VerifyBackups(directory, snapshot.BackupFiles, projectId, token);
         var paths = new HashSet<string>(Paths);
         foreach (var added in snapshot.AddedFiles)
         {
@@ -128,6 +131,25 @@ internal sealed class CoExtractionPatchSnapshots(string projectRoot)
             _ = Checked(projectRoot, added.Path);
         }
         return snapshot;
+    }
+
+    internal FileStream? OpenBackupIndex(PatchSnapshot snapshot, string relative, CancellationToken token)
+    {
+        var backup = snapshot.BackupFiles.Single(index => index.Path == relative);
+        if (backup.Sha256 == null) return null;
+        var input = File.OpenRead(Checked(SnapshotPath(snapshot.SnapshotId), relative, directory: false));
+        try
+        {
+            if (SafeFiles.HashStream(input, token) != backup.Sha256)
+                throw new InvalidDataException("读取时回滚快照的备份 SHA-256 不符：" + relative);
+            input.Position = 0;
+            return input;
+        }
+        catch
+        {
+            input.Dispose();
+            throw;
+        }
     }
 
     internal (ProjectDocument Document, PatchIndexBackup[] Backups) ReadRollbackArchive(string id, string digest,
@@ -140,7 +162,7 @@ internal sealed class CoExtractionPatchSnapshots(string projectRoot)
         return (VerifyBackups(directory, archive.BackupFiles, projectId, token), archive.BackupFiles);
     }
 
-    internal string? PreserveLateEdits(string operationId, PatchIndexBackup[] before, PatchIndexBackup[] restored, CancellationToken token)
+    internal string? PreserveLateEdits(PatchJournal journal, PatchIndexBackup[] before, PatchIndexBackup[] restored, CancellationToken token)
     {
         string? retained = null;
         for (int i = 0; i < NativeIndexes.Length; i++)
@@ -151,9 +173,10 @@ internal sealed class CoExtractionPatchSnapshots(string projectRoot)
             if (!File.Exists(path)) continue;
             using var input = File.OpenRead(path);
             string digest = CopyWithDigest(input, Stream.Null, token);
-            if (digest == before[i].Sha256 || digest == restored[i].Sha256) continue;
+            if (digest == before[i].Sha256 || digest == restored[i].Sha256 ||
+                relative == ProjectIndex && digest == journal.RestoredProjectSha256) continue;
 
-            retained ??= Checked(ArchivePath(operationId), "中断后编辑/" + Guid.NewGuid().ToString("N"), directory: true);
+            retained ??= Checked(ArchivePath(journal.OperationId), "中断后编辑/" + Guid.NewGuid().ToString("N"), directory: true);
             string destination = Checked(retained, relative, directory: false);
             input.Position = 0;
             SafeFiles.WriteReplacement(destination, output =>
@@ -292,13 +315,17 @@ internal sealed class CoExtractionPatchSnapshots(string projectRoot)
     internal PatchJournal? ReadJournal(CancellationToken token)
     {
         string path = Checked(SnapshotRoot, Active, directory: false);
-        if (!File.Exists(path)) return null;
-        var journal = ReadControl<PatchJournal>(path, null, token);
+        PatchJournal journal;
+        // The library may inspect this journal from a different project's rollback. Its read
+        // handle must allow the owning project to finish and delete the journal concurrently.
+        try { journal = ReadControl<PatchJournal>(path, null, token, FileShare.Read | FileShare.Delete); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
         _ = RequireId(journal.OperationId);
         if (journal.SchemaVersion != 1 || string.IsNullOrWhiteSpace(journal.ProjectId) || journal.Snapshots is not { Length: > 0 } ||
             journal.Operation is not ("apply" or "rollback") ||
             journal.Operation == "apply" && (journal.Snapshots.Length != 1 || journal.Snapshots[0]?.Id != journal.OperationId || journal.BeforeRollbackSha256 != null) ||
-            journal.Operation == "rollback" && !IsDigest(journal.BeforeRollbackSha256))
+            journal.Operation == "rollback" && !IsDigest(journal.BeforeRollbackSha256) ||
+            journal.RestoredProjectSha256 != null && (journal.Operation != "rollback" || !IsDigest(journal.RestoredProjectSha256)))
             throw new InvalidDataException("无法核验未完成的补丁事务记录。");
         var ids = new HashSet<string>(Paths);
         foreach (var reference in journal.Snapshots)
@@ -309,6 +336,19 @@ internal sealed class CoExtractionPatchSnapshots(string projectRoot)
 
     internal void Start(PatchJournal journal) => SaveControl(Checked(SnapshotRoot, Active, directory: false), journal);
     internal void Finish() => File.Delete(Checked(SnapshotRoot, Active, directory: false));
+
+    internal void PublishRestoredProject(PatchJournal journal, byte[] index, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string digest = Convert.ToHexString(SHA256.HashData(index));
+        // Record the exact generated bytes before publishing them, for interrupted rollback recovery.
+        if (digest != journal.RestoredProjectSha256) Start(journal with { RestoredProjectSha256 = digest });
+        SafeFiles.WriteReplacement(Checked(projectRoot, ProjectIndex, directory: false), output =>
+        {
+            output.Write(index);
+            ((FileStream)output).Flush(flushToDisk: true);
+        });
+    }
 
     internal static string Checked(string root, string relative, bool? directory = null) =>
         AgentPaths.Output(SafeFiles.Child(root, relative.Replace('/', Path.DirectorySeparatorChar)), directory);
@@ -358,9 +398,10 @@ internal sealed class CoExtractionPatchSnapshots(string projectRoot)
         finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    private static T ReadControl<T>(string path, string? expected, CancellationToken token) where T : class
+    private static T ReadControl<T>(string path, string? expected, CancellationToken token, FileShare sharing = FileShare.Read)
+        where T : class
     {
-        using var input = File.OpenRead(path);
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, sharing);
         if (input.Length is 0 or > ControlFileLimit) throw new InvalidDataException("补丁事务控制文件大小无效。");
         if (expected != null && (!IsDigest(expected) || CopyWithDigest(input, Stream.Null, token) != expected))
             throw new InvalidDataException("补丁事务控制文件的 SHA-256 不符：" + path);

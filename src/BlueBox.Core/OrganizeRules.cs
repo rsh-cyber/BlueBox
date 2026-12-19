@@ -32,6 +32,12 @@ public sealed class OrganizeRules
     ];
     private static readonly HashSet<string> GenericCategories = new(
         ["", "其他图像", "其他音频", "其他资源", "其他", "图像", "待解码资源", "图像用途待验证"], Comparer);
+    private static readonly HashSet<string> ImageCategories = new(
+        ["CG", "CG候选", "立绘", "立绘候选", "背景", "背景候选", "图像部件", "场景图像", "界面", "头像与表情",
+         "蒙版", "蒙版候选", "图像", "其他图像", "演出图像", "前景层候选", "背景层候选", "CG 缩略图", "SD", "SD图像",
+         "多用途图像", "分层图像", "立绘合成", "本机覆盖图像", "备份版图像", "图像用途待验证"], Comparer);
+    private static readonly HashSet<string> AudioCategories = new(
+        ["语音", "角色语音", "系统语音", "音乐", "音效", "其他音频"], Comparer);
     private static readonly Dictionary<string, string> EngineNames = EngineProfiles.RegisteredNames
         .ToDictionary(engine => engine.Key, engine => engine.Value, Comparer);
 
@@ -177,7 +183,8 @@ public sealed class OrganizeRules
 
         foreach (var rule in activeRules)
         {
-            if (!rule.OverrideBuiltin && !generic || !rule.Matches(asset, canonicalEngine, path, fileName, directories)) continue;
+            if ((!rule.OverrideBuiltin && !generic) || !rule.Matches(asset, canonicalEngine, path, fileName, directories) ||
+                !CanApplyCategory(asset, builtInCategory, rule.TargetCategory)) continue;
             if (rule.TargetGroup != null || !Comparer.Equals(asset.BrowseCategory, rule.TargetCategory))
                 asset.BrowseGroup = rule.TargetGroup ?? "";
             asset.BrowseCategory = rule.TargetCategory;
@@ -185,6 +192,14 @@ public sealed class OrganizeRules
             asset.CategoryEvidence = string.IsNullOrEmpty(rule.Evidence) ? marker : $"{rule.Evidence} {marker}";
             break;
         }
+    }
+
+    private static bool CanApplyCategory(AssetRecord asset, string builtInCategory, string targetCategory)
+    {
+        bool pending = string.Equals(builtInCategory, "待解码资源", StringComparison.Ordinal);
+        if (ImageCategories.Contains(targetCategory)) return asset.IsImage && (!pending || asset.CanPreview);
+        if (AudioCategories.Contains(targetCategory)) return asset.IsAudio && !pending;
+        return !Comparer.Equals(targetCategory, "视频") || (asset.Kind == "video" && !pending);
     }
 
     internal static bool TryExternalClassification(ExternalAssetClassification classification, out string? category, out string? group)

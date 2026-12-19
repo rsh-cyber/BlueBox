@@ -7,6 +7,7 @@ namespace BlueBox.Cli;
 internal sealed class McpServer(Stream input, Stream output, AgentCommands service)
 {
     private const int MaxPendingRequests = 8;
+    private const int MaxPendingWithCoTasks = 12;
     private const string LatestVersion = "2025-11-25";
     private enum Phase { New, Negotiated, Ready }
 
@@ -16,6 +17,8 @@ internal sealed class McpServer(Stream input, Stream output, AgentCommands servi
     // Core workflows may publish entire directory trees. Serialize calls within the session and
     // preserve Core's per-project cross-process transactions. Queued calls remain cancellable.
     private readonly SemaphoreSlim core = new(1);
+    // A client is private to one MCP session. No broker discovery or IPC on normal paths.
+    private readonly Lazy<CoTaskClient> coClient = new(() => new CoTaskClient(BlindRoundPaths.DefaultState));
     private Phase phase;
 
     internal async Task<int> RunAsync()
@@ -96,8 +99,18 @@ internal sealed class McpServer(Stream input, Stream output, AgentCommands servi
                 case "tools/call":
                     RequireReady();
                     Validate(parameters, "name", "arguments");
-                    var command = McpTools.Bind(RequiredString(parameters, "name"), Get(parameters, "arguments"));
-                    Start(key!, id!.Value, header, token => McpTools.CallAsync(service, command, token));
+                    var command = McpTools.Bind(RequiredString(parameters, "name"), Get(parameters, "arguments"), out var pairingCode);
+                    var progressToken = Get(Get(parameters, "_meta"), "progressToken");
+                    if (progressToken.ValueKind != JsonValueKind.Undefined && IdKey(progressToken) == null)
+                        throw McpError.Parameters("progressToken must be a string or integer.");
+                    var progress = progressToken.ValueKind == JsonValueKind.Undefined ? null :
+                        new ToolProgress(writer, header, progressToken.Clone());
+                    Start(key!, id!.Value, header, token =>
+                    {
+                        progress?.Begin(command.Name, token);
+                        return McpTools.CallAsync(service, command, token, progress,
+                            command.IsCoTask ? coClient.Value : null, pairingCode);
+                    }, coTask: command.IsCoTask);
                     return;
                 case "resources/read":
                     RequireReady();
@@ -126,6 +139,40 @@ internal sealed class McpServer(Stream input, Stream output, AgentCommands servi
         catch (InvalidOperationException)
         {
             if (!notification) await ErrorAsync(header, id, -32600, "Invalid JSON-RPC value.");
+        }
+    }
+
+    private sealed class ToolProgress(McpFrameWriter writer, bool header, JsonElement progressToken) : IProgress<WorkProgress>
+    {
+        private readonly object gate = new();
+        private CancellationToken cancellation;
+        private long sequence, lastTick;
+        private string lastStage = "";
+
+        public void Begin(string command, CancellationToken token)
+        {
+            cancellation = token;
+            Report(new WorkProgress { Stage = command, Message = "开始" });
+        }
+
+        public void Report(WorkProgress update)
+        {
+            lock (gate)
+            {
+                long now = Environment.TickCount64;
+                if (cancellation.IsCancellationRequested ||
+                    (lastStage == update.Stage && now - lastTick < 350 && update.Current != update.Total)) return;
+                lastTick = now;
+                lastStage = update.Stage;
+                // Per-stage item counts may reset. Use a strictly increasing notification sequence for MCP.
+                string detail = update.Message.Length > 512 ? update.Message[..512] : update.Message;
+                string message = $"{update.Stage} · {update.Current}/{update.Total} · {detail}";
+                writer.TryNotify(header, JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    jsonrpc = "2.0", method = "notifications/progress",
+                    @params = new { progressToken, progress = ++sequence, message }
+                }, DataJson.LineOptions), cancellation);
+            }
         }
     }
 
@@ -205,25 +252,27 @@ internal sealed class McpServer(Stream input, Stream output, AgentCommands servi
         if (phase != Phase.Ready) throw new McpError(-32000, "Complete initialize and notifications/initialized first.");
     }
 
-    private void Start(string key, JsonElement id, bool header, Func<CancellationToken, Task<object>> run)
+    private void Start(string key, JsonElement id, bool header, Func<CancellationToken, Task<object>> run, bool coTask = false)
     {
         lock (pending)
         {
-            if (pending.Count >= MaxPendingRequests) throw new McpError(-32000, "Too many pending requests.");
+            if (pending.Count >= (coTask ? MaxPendingWithCoTasks : MaxPendingRequests))
+                throw new McpError(-32000, "Too many pending requests.");
             var cancellation = new CancellationTokenSource();
             var task = Task.Run(async () =>
             {
                 try
                 {
                     var token = cancellation.Token;
-                    await core.WaitAsync(token);
+                    // The desktop schedules simulated calls. Status and cancel must not wait behind invoke.
+                    if (!coTask) await core.WaitAsync(token);
                     object result;
                     try
                     {
                         token.ThrowIfCancellationRequested();
                         result = await run(token);
                     }
-                    finally { core.Release(); }
+                    finally { if (!coTask) core.Release(); }
                     await ReplyAsync(header, id, result, token);
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

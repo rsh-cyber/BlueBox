@@ -7,6 +7,7 @@ internal static partial class LegacyAudio
 {
     private static readonly Dictionary<string,string> Owners = new(StringComparer.Ordinal) {
         ["PCM/AGS"]="ArcFormats|GameRes.Formats.Ags.PcmAudio",
+        ["EPG/AUDIO"]="ArcFormats|GameRes.Formats.Softpal.EpegAudio",
         ["DWV"]="ArcFormats|GameRes.Formats.SysD.DwvAudio",
         ["WAV/TMR-HIRO"]="ArcFormats|GameRes.Formats.TmrHiro.TmrHiroAudio",
         ["PX/cTRK"]="ArcFormats|GameRes.Formats.Ivory.PxAudio",
@@ -79,6 +80,7 @@ internal static partial class LegacyAudio
     internal static string? Candidate(ReadOnlySpan<byte> h, string extension, long length)
     {
         if (h.Length<8 || length>GameAudioPorts.Limit) return null;
+        if (IsEpegAudio(h,length)) return "EPG/AUDIO";
         if (MebiusHeader(h,extension,length)) return MebiusTag;
         if (EntisHeader(h)) return "MIO";
         if (At(h,0,"FCD\0"u8)) return "FCD";
@@ -171,6 +173,7 @@ internal static partial class LegacyAudio
         switch (reader)
         {
             case MebiusTag: return MebiusAudio(data,extension,token);
+            case "EPG/AUDIO": return ReadEpegAudio(data,token);
             case "MIO": return EntisAudio(data,token);
             case "FCD": return AnchorAudio(data,token);
             case VnMakerFiles.Mp3Tag: VnMakerFiles.Restore(data,token);return Mpeg(data,token);

@@ -10,10 +10,14 @@ public static class AgentMcpCatalog
     public const string Argument = "--mcp";
 
     public static IReadOnlyList<string> Commands { get; } = Array.AsReadOnly<string>(
-        ["capabilities", "db query", "rules export", "inspect", "scan", "extract", "decode", "diagnose",
-         "organize", "ingest", "patch", "rollback", "workspace"]);
+        ["capabilities", "db query", "rules export", "inspect", "kirikiri inspect", "probe", "scan", "extract", "decode", "diagnose",
+         "organize", "ingest", "patch", "voice-align", "rollback", "workspace", "local-engine list", "local-engine preflight", "local-engine dry-run", "local-engine propose", "local-engine withdraw",
+         "issue-proposal prepare", "issue-proposal submit", "issue-proposal list", "issue-proposal show", "issue-proposal revise",
+         "tool-library search", "tool-library list", "tool-library get", "tool-library manage", "compatibility search",
+         "co request", "co invoke", "co status", "co cancel", "co result", "co finish"]);
 
-    public static string ToolName(string command) => "bluebox_" + command.Replace(' ', '_');
+    public static string ToolName(string command) => "bluebox_" +
+        command.Replace("tool-library ", "tool ", StringComparison.Ordinal).Replace(' ', '_').Replace('-', '_');
 
     public sealed record Resource(string Uri, string Name, string MimeType);
 
@@ -46,7 +50,7 @@ public sealed partial class AgentCommands
         if (resource.Uri == "bluebox://workspace") return JsonSerializer.Serialize(Workspace().Data, DataJson.LineOptions);
 
         // Resolve only the canonical, allowlisted URI. Apply the same component/reparse checks as CLI inputs.
-        string path = AgentPaths.Input(SafeFiles.Child(portableRoot, resource.Uri["bluebox://".Length..]), directory: false);
+        string path = AgentPaths.Input(SafeFiles.Child(BlindRoundPaths.Current?.Package ?? portableRoot, resource.Uri["bluebox://".Length..]), directory: false);
         using var file = File.OpenRead(path);
         if (file.Length > 1024 * 1024) throw new InvalidDataException("Bundled skill resource exceeds 1 MiB.");
         using var reader = new StreamReader(file, new UTF8Encoding(false, true));
