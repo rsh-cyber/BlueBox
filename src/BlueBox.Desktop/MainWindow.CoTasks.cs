@@ -12,7 +12,8 @@ public partial class MainWindow
     // This target is frozen by the user's gesture, independently of workbench navigation
     // and the cancellable diagnostic refresh. Never rebind a live grant to a new selection.
     private sealed record CoTaskTargetInfo(string Title, string Source, string[] Candidates, int Entrance,
-        string ProjectId, string ProjectRoot, string Output, string OutputBase, bool CanPatch, bool CheckHx = false);
+        string ProjectId, string ProjectRoot, string Output, string OutputBase, bool CanPatch, bool CheckHx = false,
+        string? RecommendedExe = null);
 
     private sealed class CoPackageChoice(string id, string label, bool hxEligible, long sourceBytes)
     {
@@ -24,7 +25,7 @@ public partial class MainWindow
         public bool Selected { get; set; } = true;
     }
 
-    private static readonly CoTaskBudget DesktopCoBudget = new(TimeSpan.FromMinutes(30), 64, 64 * 1024 * 1024, 256, 2);
+    private static readonly CoTaskBudget DesktopCoBudget = new(TimeSpan.FromMinutes(CoTaskPolicy.DefaultGrantMinutes), 64, 64 * 1024 * 1024, 256, 2);
     private string? _coLockedScan;
     // For display only. The immutable binding and package hashes govern authorization.
     private string? CoScanIdentity()
@@ -50,6 +51,13 @@ public partial class MainWindow
     private bool _coProfileSaveFailed;
     internal bool CoProfileGranted => _coWorker?.ProfileConsentGranted == true;
     private CoPackageChoice[] _coPackageChoices = [];
+    internal string? CoTraceToolsDir { get; set; }
+    internal string? CoEmuToolsDir { get; set; }
+    private bool _coCanPatch;
+    private CoPackageChoice[] _coTraceSampleChoices = [];
+    private CoWritePolicy _coPreTraceWritePolicy = CoWritePolicy.StageOnly;
+    private bool _coPreTraceDiagExpanded, _coPreTraceInspect, _coPreTraceVerify, _coPreTraceEcho;
+    private const string NoCoTarget = "没有可核对的本机封包或可探测主程序。请检查游戏目录，或使用常规工具。";
     private string? _currentCoCall;
     private string? _lastCoCard;
     private bool _coRegistrationRefreshed;
@@ -81,10 +89,17 @@ public partial class MainWindow
             return new(project.Title, project.SourceRoot, [.. files], 0, project.ProjectId, projectRoot, "",
                 _settings.OutputBase, !project.Imported, checkHx);
         }
-        if (_activeCoTargetKind != CoTargetKind.Scan || _lastScan == null || _candidate is not { } game)
+        if (_activeCoTargetKind != CoTargetKind.Scan || _lastScan == null)
             throw new InvalidOperationException("请先选择游戏文件夹或打开有封包来源的项目。");
         if (_localEngineScanStale)
             throw new InvalidOperationException("本机引擎已变化，请重新扫描后再准备任务。");
+        if (_candidate is not { } game)
+        {
+            if (HasTraceableScanRoot && ActiveScanRoot() is { } rawRoot)
+                return new(ActiveScanTitle(rawRoot), rawRoot, [], 0, Guid.NewGuid().ToString("N"), "",
+                    _plannedOutput, _settings.OutputBase, false, false, null);
+            throw new InvalidOperationException("请先选择游戏文件夹或打开有封包来源的项目。");
+        }
 
         var candidates = new ScanSourceOverview(game).Rows.Where(p => !p.Temporary && p.SourceRole != "peripheral")
             .Select(p => p.Source).ToList();
@@ -93,15 +108,26 @@ public partial class MainWindow
         if (candidates.Count == 0)
             candidates.AddRange(game.ResourceFileExamples);
         return new(game.Title, game.Root, candidates.ToArray(), Math.Max(0, _lastScan.Candidates.IndexOf(game)),
-            Guid.NewGuid().ToString("N"), "", _plannedOutput, _settings.OutputBase, false, AgentWorkspaceBrief.NeedsKirikiriEdition(game));
+            Guid.NewGuid().ToString("N"), "", _plannedOutput, _settings.OutputBase, false, AgentWorkspaceBrief.NeedsKirikiriEdition(game),
+            RecommendedExe: game.RecommendedExe);
+    }
+
+    // Preserve the host's disk floor and headroom for the temporary trace environment.
+    internal static CoTraceLimits? LimitTraceSamples(CoTraceLimits effectiveLimits, long freeSpace)
+    {
+        if (freeSpace <= effectiveLimits.FreeDiskFloor) return null;
+        long safeSampleCap = freeSpace - effectiveLimits.FreeDiskFloor - (256L << 20);
+        return safeSampleCap < (1L << 20) ? null :
+            effectiveLimits with { MaxSampleBytes = Math.Min(effectiveLimits.MaxSampleBytes, safeSampleCap) };
     }
 
     private static (CoTaskBinding Binding, CoTaskPolicy Policy, CoWorkerHost Worker) PrepareCoPolicy(
-        CoTaskTargetInfo target, string stateRoot, string settingsPath, CancellationToken token)
+        CoTaskTargetInfo target, string stateRoot, string settingsPath, CancellationToken token,
+        string? traceToolsDir = null, string? emuToolsDir = null)
     {
         var round = BlindRoundPaths.Current;
         round?.VerifyBinding();
-        if (!Path.IsPathFullyQualified(target.Source) || target.Source.StartsWith(@"\\", StringComparison.Ordinal))
+        if (!IsLocalDrivePath(target.Source))
             throw new InvalidOperationException("缺少本机游戏来源，请从原游戏文件夹重新扫描。");
         string source = Path.GetFullPath(target.Source);
         round?.CheckInput(source);
@@ -109,6 +135,11 @@ public partial class MainWindow
         string stage = Path.Combine(taskFolder, Guid.NewGuid().ToString("N"));
         round?.CheckOutput(stage, round.Staging);
         CoWorkerStep.RecoverTasks(taskFolder);
+        if (Directory.Exists(taskFolder))
+            foreach (string previous in Directory.EnumerateDirectories(taskFolder))
+                if (Guid.TryParseExact(Path.GetFileName(previous), "N", out _) &&
+                    (File.GetAttributes(previous) & FileAttributes.ReparsePoint) == 0)
+                    CoEmuStep.Recover(previous);
         bool existing = target.ProjectRoot.Length > 0;
         if (existing) round?.CheckOutput(target.ProjectRoot, round.Projects);
         string output = target.Output;
@@ -154,68 +185,142 @@ public partial class MainWindow
                     unique.Add(file);
                 }
         }
-        if (unique.Count == 0)
-            throw new InvalidOperationException("没有可核对的本机封包。请检查游戏目录，或使用常规工具。");
-        var packages = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var path in unique.Order(StringComparer.OrdinalIgnoreCase))
-            packages.Add("pkg" + (packages.Count + 1), path);
+        var worker = new CoWorkerHost(Path.Combine(AppContext.BaseDirectory, "tools", "co-worker"), stage,
+            traceDir: traceToolsDir, emuDir: emuToolsDir);
+        try
+        {
+            var packages = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var path in unique.Order(StringComparer.OrdinalIgnoreCase))
+                packages.Add("pkg" + (packages.Count + 1), path);
 
-        var runtime = ExtractionSource.CurrentRuntime;
-        if (runtime.CoreSha256 == null || runtime.EntrySha256 == null)
-            throw new InvalidOperationException("当前程序的版本无法核实，请重新启动蓝匣。");
-        string build = $"{runtime.CoreVersion}/{runtime.CoreSha256}/{runtime.EntrySha256}";
-        var worker = new CoWorkerHost(Path.Combine(AppContext.BaseDirectory, "tools", "co-worker"), stage);
-        if (worker.AvailabilityError == null) build += "/" + worker.WorkerSha256;
-        string[] tools = worker.AvailabilityError == null
-            ? ["mock-inspect", "mock-verify", "echo"] : ["mock-inspect", "mock-verify"];
-        var binding = new CoTaskBinding(existing ? "project" : "scan", target.ProjectId, target.ProjectRoot,
-            output, source, target.Entrance, build, round?.RoundId ?? "", stage, packages,
-            tools, DesktopCoBudget);
-        if (target.CheckHx && worker.AvailabilityError == null)
-        {
-            var report = edition ?? KirikiriEditionInventory.Inspect(source, token: token);
-            binding = CoHxPlan.Prepare(binding, report, token, out string? failure);
-            if (binding.HxPlan != null)
+            var runtime = ExtractionSource.CurrentRuntime;
+            if (runtime.CoreSha256 == null || runtime.EntrySha256 == null)
+                throw new InvalidOperationException("当前程序的版本无法核实，请重新启动蓝匣。");
+            string build = $"{runtime.CoreVersion}/{runtime.CoreSha256}/{runtime.EntrySha256}";
+            if (worker.AvailabilityError == null) build += "/" + worker.WorkerSha256;
+            string[] tools = worker.AvailabilityError == null
+                ? ["mock-inspect", "mock-verify", "echo"] : ["mock-inspect", "mock-verify"];
+            var binding = new CoTaskBinding(existing ? "project" : "scan", target.ProjectId, target.ProjectRoot,
+                output, source, target.Entrance, build, round?.RoundId ?? "", stage, packages,
+                tools, DesktopCoBudget);
+            if (target.CheckHx && worker.AvailabilityError == null && packages.Count > 0)
             {
-                void Register(ProjectSession session)
+                var report = edition ?? KirikiriEditionInventory.Inspect(source, token: token);
+                binding = CoHxPlan.Prepare(binding, report, token, out string? failure);
+                if (binding.HxPlan != null)
                 {
-                    string path = AgentPaths.Output(settingsPath, false);
-                    round?.CheckOutput(path, round.State);
-                    AgentPaths.KeepDisjoint(source, path);
-                    AgentPaths.KeepDisjoint(stage, path);
-                    AgentPaths.KeepDisjoint(session.Root, path);
-                    new UserSettingsStore(path).Register(session);
+                    void Register(ProjectSession session)
+                    {
+                        string path = AgentPaths.Output(settingsPath, false);
+                        round?.CheckOutput(path, round.State);
+                        AgentPaths.KeepDisjoint(source, path);
+                        AgentPaths.KeepDisjoint(stage, path);
+                        AgentPaths.KeepDisjoint(session.Root, path);
+                        new UserSettingsStore(path).Register(session);
+                    }
+                    binding = binding with
+                    {
+                        Budget = DesktopCoBudget with { MaxBytes = CoTaskPolicy.DefaultNativeBytes, MaxFiles = 100_000 },
+                        CheckpointRoot = round == null ? stateRoot : null,
+                        CommitBridge = new CoTaskCommitBridge(stateRoot, Register)
+                    };
                 }
-                binding = binding with
-                {
-                    Budget = DesktopCoBudget with { MaxBytes = CoTaskPolicy.DefaultNativeBytes, MaxFiles = 100_000 },
-                    CheckpointRoot = round == null ? stateRoot : null,
-                    CommitBridge = new CoTaskCommitBridge(stateRoot, Register)
-                };
+                worker.HxPreparationFailure = binding.HxPlan == null ? failure : null;
             }
-            worker.HxPreparationFailure = binding.HxPlan == null ? failure : null;
+            if (binding.HxPlan == null && worker.TraceAvailabilityError == null)
+            {
+                static bool PlanFailure(Exception error) => error is InvalidDataException or IOException
+                    or UnauthorizedAccessException or ArgumentException;
+                try
+                {
+                    var effectiveLimits = LimitTraceSamples(worker.TraceLimits ?? new CoTraceLimits(),
+                        new DriveInfo(stage).AvailableFreeSpace);
+                    if (effectiveLimits == null)
+                    {
+                        worker.TracePreparationFailure = "disk-floor";
+                    }
+                    else
+                    {
+                        CoTracePlan? tracePlan = null;
+                        if (!string.IsNullOrWhiteSpace(target.RecommendedExe))
+                        {
+                            try
+                            {
+                                string relExe = Path.GetRelativePath(source, Path.GetFullPath(target.RecommendedExe, source));
+                                tracePlan = CoTracePlanBuilder.Build(source, relExe, null, effectiveLimits, token);
+                            }
+                            catch (Exception error) when (PlanFailure(error))
+                            {
+                                // The scanner's recommendation is a hint. Retry automatic selection once.
+                            }
+                        }
+                        tracePlan ??= CoTracePlanBuilder.Build(source, null, null, effectiveLimits, token);
+                        foreach (var file in tracePlan.Files) round?.CheckInput(file.SourcePath);
+                        binding = binding with
+                        {
+                            TracePlan = tracePlan,
+                            TraceLimits = effectiveLimits,
+                            MaxTraceAttempts = CoTraceContract.DefaultMaxTraceAttempts,
+                            Components = new(binding.Components) { [CoTraceContract.Component] = tracePlan.Files[0].SourcePath },
+                            Tools = [.. binding.Tools, CoTraceContract.Action]
+                        };
+                    }
+                }
+                catch (Exception error) when (PlanFailure(error))
+                {
+                    worker.TracePreparationFailure = error.Message;
+                }
+            }
+            if (binding.HxPlan == null && worker.EmuAvailabilityError == null)
+            {
+                try
+                {
+                    var limits = worker.EmuLimits ?? new CoEmuLimits();
+                    CoEmuPlan plan = CoEmuPlanBuilder.Build(source, limits, token);
+                    foreach (var file in plan.Files) round?.CheckInput(file.SourcePath);
+                    binding = binding with
+                    {
+                        EmuPlan = plan, EmuLimits = limits,
+                        MaxEmuAttempts = CoEmuContract.DefaultMaxEmuAttempts,
+                        Components = new(binding.Components) { [CoEmuContract.Component] = plan.Files.First(f => f.Kind == "pe-x86").SourcePath },
+                        Tools = [.. binding.Tools, CoEmuContract.Action]
+                    };
+                }
+                catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    worker.EmuPreparationFailure = error is InvalidDataException ? error.Message : "emu-plan-unavailable";
+                }
+            }
+            if (binding.Packages.Count == 0 && binding.TracePlan == null && binding.EmuPlan == null)
+                throw new InvalidOperationException(NoCoTarget);
+
+            bool ValidContext()
+            {
+                if (BlindRoundPaths.Current != round) return false;
+                round?.VerifyBinding();
+                return !existing || DataJson.Load<ProjectDocument>(Path.Combine(target.ProjectRoot, "bluebox.project.json"))
+                    .ProjectId == target.ProjectId;
+            }
+            static (long Bytes, DateTime WriteTime) Stamp(string path)
+            {
+                var info = new FileInfo(path);
+                return (info.Length, info.LastWriteTimeUtc);
+            }
+            var core = Stamp(runtime.CorePath);
+            var entry = Stamp(runtime.EntryPath);
+            bool ValidHost() => ValidContext() && SafeFiles.HashFile(runtime.CorePath) == runtime.CoreSha256 &&
+                                SafeFiles.HashFile(runtime.EntryPath) == runtime.EntrySha256;
+            // Full content checks guard every invocation. Poll metadata while the task is idle.
+            bool MonitorHost() => ValidContext() &&
+                ((Stamp(runtime.CorePath) == core && Stamp(runtime.EntryPath) == entry) || ValidHost());
+            if (!ValidHost()) throw new InvalidOperationException("项目或程序版本已变化，请重新打开。");
+            return (binding, new CoTaskPolicy(binding, worker, stillValid: ValidHost, preparationToken: token, monitorValid: MonitorHost), worker);
         }
-        bool ValidContext()
+        catch
         {
-            if (BlindRoundPaths.Current != round) return false;
-            round?.VerifyBinding();
-            return !existing || DataJson.Load<ProjectDocument>(Path.Combine(target.ProjectRoot, "bluebox.project.json"))
-                .ProjectId == target.ProjectId;
+            worker.Dispose();
+            throw;
         }
-        static (long Bytes, DateTime WriteTime) Stamp(string path)
-        {
-            var info = new FileInfo(path);
-            return (info.Length, info.LastWriteTimeUtc);
-        }
-        var core = Stamp(runtime.CorePath);
-        var entry = Stamp(runtime.EntryPath);
-        bool ValidHost() => ValidContext() && SafeFiles.HashFile(runtime.CorePath) == runtime.CoreSha256 &&
-                            SafeFiles.HashFile(runtime.EntryPath) == runtime.EntrySha256;
-        // Full content checks guard every invocation. Poll metadata while the task is idle.
-        bool MonitorHost() => ValidContext() &&
-            ((Stamp(runtime.CorePath) == core && Stamp(runtime.EntryPath) == entry) || ValidHost());
-        if (!ValidHost()) throw new InvalidOperationException("项目或程序版本已变化，请重新打开。");
-        return (binding, new CoTaskPolicy(binding, worker, stillValid: ValidHost, preparationToken: token, monitorValid: MonitorHost), worker);
     }
 
     private async void BeginCoTask(object sender, RoutedEventArgs e) => await PrepareCoTaskAsync();
@@ -238,7 +343,7 @@ public partial class MainWindow
             var target = SelectedCoTaskTarget();
             ReleaseCoTask();
             var (binding, policy, worker) = await Task.Run(
-                () => PrepareCoPolicy(target, _stateRoot, _settingsPath, preparation.Token), preparation.Token);
+                () => PrepareCoPolicy(target, _stateRoot, _settingsPath, preparation.Token, CoTraceToolsDir, CoEmuToolsDir), preparation.Token);
             if (preparation.IsCancellationRequested || _coHostClosed)
             {
                 worker.Dispose();
@@ -260,6 +365,7 @@ public partial class MainWindow
             CoTaskNotice.Text = error switch
             {
                 InvalidOperationException when _activeCoTargetKind == CoTargetKind.None => "请先选择游戏文件夹，或打开资源库里的项目。",
+                InvalidOperationException { Message: NoCoTarget } => NoCoTarget,
                 UnauthorizedAccessException => "无法读取游戏文件，请检查文件夹权限后重试。",
                 _ => "暂时无法准备共解。请确认游戏文件可读，重新扫描后再试，或展开技术详情查看原因。"
             };
@@ -282,6 +388,10 @@ public partial class MainWindow
         _coWorker = preparedWorker;
         CoTaskController = policy;
         _coBinding = binding;
+        _coCanPatch = canPatch;
+        _coPreTraceWritePolicy = CoWritePolicy.StageOnly;
+        _coPreTraceDiagExpanded = _coPreTraceInspect = _coPreTraceVerify = _coPreTraceEcho = false;
+        _coTraceSampleChoices = [];
         bool sameScan = binding.TargetKind == "scan" && RecentProject.SameRoot(binding.SourceRoot, ActiveScanRoot());
         _coLockedScan = sameScan ? CoScanIdentity() : null;
         CurrentCoTaskBroker = new CoTaskBroker(_stateRoot, policy);
@@ -302,6 +412,7 @@ public partial class MainWindow
             (binding.BlindRoundId.Length == 0 ? "" : $"\n盲测轮次　{binding.BlindRoundId}");
         _coBudgetUserOverride = false;
         SetCoBudgetIndex(0);
+        SetCoDurationMinutes(CoTaskPolicy.DefaultGrantMinutes);
         var known = candidates.Where(p => !string.IsNullOrWhiteSpace(p))
             .Select(p => p.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var applicable = binding.HxPlan?.Packages.ToHashSet(StringComparer.Ordinal);
@@ -368,6 +479,42 @@ public partial class MainWindow
             option.Unchecked += ChangeCoNativeSelection;
             CoTaskComponents.Children.Add(option);
         }
+        else if (binding.TracePlan != null || binding.EmuPlan != null)
+        {
+            var traceSamples = binding.TracePlan?.Files.Select(f =>
+            {
+                string kind = f.Kind switch { "executable" => "主程序", "companion" => "伴随文件", _ => "封包样本" };
+                string label = $"{kind} · {CoDisplayName(Path.GetFileName(f.RelativePath), "样本文件")} · {StageSize(f.Bytes)}";
+                return new CoPackageChoice(f.RelativePath, label, false, f.Bytes) { CanSelect = false, Selected = true };
+            }) ?? [];
+            var emuSamples = binding.EmuPlan?.Files.Select(f =>
+                new CoPackageChoice(f.RelativePath,
+                    $"{(f.Kind == "pe-x86" ? "可模拟组件" : "只读样本")} · {CoDisplayName(Path.GetFileName(f.RelativePath), "样本文件")} · {StageSize(f.Bytes)}",
+                    false, f.Bytes) { CanSelect = false, Selected = true }) ?? [];
+            _coTraceSampleChoices = traceSamples.Concat(emuSamples).DistinctBy(c => c.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+            string checkboxLabel = binding.TracePlan == null ? "允许在隔离沙箱中只读验证局部函数" :
+                binding.EmuPlan == null ? "允许在隔离沙箱中只读试运行并观察游戏读取行为" :
+                "允许在隔离沙箱中只读试运行、观察游戏读取行为及验证局部函数";
+            var option = new CheckBox
+            {
+                Tag = binding.TracePlan != null ? CoTraceContract.Component : CoEmuContract.Component, IsChecked = false,
+                Content = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = checkboxLabel }
+            };
+            option.Checked += ChangeCoNativeSelection;
+            option.Unchecked += ChangeCoNativeSelection;
+            CoTaskComponents.Children.Add(option);
+            if (binding.TracePlan is { } tracePlan)
+            {
+                string exe = CoDisplayName(Path.GetFileName(tracePlan.ExecutableRelativePath), "游戏主程序");
+                CoTaskNativeNotice.Text = "仅在受限隔离环境中短暂试运行主程序，只观察它读取了哪些封包与位置，不能联网，不会修改原游戏文件夹，也不会创建或改动项目。" +
+                    $"\n推荐探测样本：主程序 {exe} + 其余 {Math.Max(0, tracePlan.Files.Length - 1)} 个文件（共 {StageSize(tracePlan.TotalBytes)}）";
+                if (tracePlan.Warnings.Length > 0)
+                    CoTaskNativeNotice.Text += "\n部分超大或非必需文件已自动跳过，详情见技术详情。";
+            }
+            else CoTaskNativeNotice.Text = "仅在隔离环境中模拟局部函数，读取授权样本，不会联网、修改原游戏或写入项目。";
+            if (binding.EmuPlan is { } emuPlan)
+                CoTaskNativeNotice.Text += $"\n可模拟 {emuPlan.Files.Count(f => f.Kind == "pe-x86")} 个 32 位组件，最多 {binding.MaxEmuAttempts} 次局部函数验证。";
+        }
         CoTaskCreate.IsEnabled = binding.PlannedOutputRoot.Length > 0;
         CoTaskPatch.IsEnabled = canPatch;
         CoTaskStage.IsChecked = true;
@@ -401,14 +548,43 @@ public partial class MainWindow
         UpdateCoSelection();
     }
 
+    private static string DescribeTracePlan(CoTaskBinding binding, CoTracePlan plan)
+    {
+        var text = new System.Text.StringBuilder()
+            .AppendLine($"TracePlan · {plan.Arch} AppContainer + Job Object · {plan.ExecutableRelativePath}")
+            .AppendLine($"主程序 SHA-256　{plan.ExecutableSha256}")
+            .AppendLine($"样本 {plan.Files.Length} 个 · {plan.TotalBytes:N0} 字节 · 最多探测 {binding.MaxTraceAttempts} 次")
+            .AppendLine($"TraceLimits　{binding.TraceLimits}");
+        foreach (var f in plan.Files) text.AppendLine($"{f.Kind}　{f.RelativePath}　{f.Bytes:N0} 字节");
+        foreach (string warning in plan.Warnings) text.AppendLine($"探测选样提示　{warning}");
+        return text.ToString().TrimEnd();
+    }
+
+    private static string DescribeEmuPlan(CoTaskBinding binding, CoEmuPlan plan)
+    {
+        var text = new System.Text.StringBuilder()
+            .AppendLine($"EmuPlan · x86 AppContainer + Job Object · 最多模拟 {binding.MaxEmuAttempts} 次")
+            .AppendLine($"EmuLimits　{binding.EmuLimits}");
+        foreach (var f in plan.Files) text.AppendLine($"{f.Kind}　{f.RelativePath}　{f.Bytes:N0} 字节");
+        foreach (string warning in plan.Warnings) text.AppendLine($"局部模拟选样提示　{warning}");
+        return text.ToString().TrimEnd();
+    }
+
     private static string DescribeCoBinding(CoTaskBinding binding, CoWorkerHost worker, CoHxCandidate? source = null)
     {
         var text = new System.Text.StringBuilder()
             .AppendLine("可用工具（须经本次授权）　" + string.Join(" · ", binding.Tools))
-            .AppendLine("隔离模式　" + CoWorkerSandbox.IsolationMode + " · x86 AppContainer + Job Object")
-            .AppendLine("每步仅临时注册独立容器，结束后删除。辅助进程不能联网、启动子进程或修改游戏目录。")
-            .AppendLine(worker.AvailabilityError == null ? $"辅助程序 SHA-256　{worker.WorkerSha256}" :
-                $"辅助程序不可用　{worker.AvailabilityError}");
+            .AppendLine("每步仅临时注册独立容器，结束后删除。隔离进程不能联网、启动子进程或修改游戏目录。");
+        if (binding.HxPlan != null || binding.TracePlan == null && binding.EmuPlan == null)
+            text.AppendLine("CoWorker 辅助程序隔离模式　" + CoWorkerSandbox.IsolationMode + " · x86 AppContainer + Job Object")
+                .AppendLine(worker.AvailabilityError == null ? $"辅助程序 SHA-256　{worker.WorkerSha256}" :
+                    $"辅助程序不可用　{worker.AvailabilityError}");
+        if (binding.TracePlan is { } tracePlan) text.AppendLine(DescribeTracePlan(binding, tracePlan));
+        if (binding.EmuPlan is { } emuPlan) text.AppendLine(DescribeEmuPlan(binding, emuPlan));
+        if (worker.EmuAvailabilityError is { } emuUnavailable) text.AppendLine($"局部模拟程序不可用　{emuUnavailable}");
+        if (worker.EmuPreparationFailure is { } emuFailure) text.AppendLine($"局部模拟选样失败　{emuFailure}");
+        if (worker.TraceAvailabilityError is { } unavailable) text.AppendLine($"探测程序不可用　{unavailable}");
+        if (worker.TracePreparationFailure is { } reason) text.AppendLine($"探测选样失败　{reason}");
         if (worker.HxPreparationFailure is { } failure) text.AppendLine($"静态核对未通过　{failure}");
         foreach (string warning in binding.HxWarnings) text.AppendLine($"静态核对提示　{warning}");
         foreach (string file in binding.HxSkippedPackages) text.AppendLine($"跳过异常封包　{file}");
@@ -431,6 +607,44 @@ public partial class MainWindow
 
     private void ChangeCoNativeSelection(object sender, RoutedEventArgs e)
     {
+        if (sender is CheckBox { Tag: CoTraceContract.Component or CoEmuContract.Component })
+        {
+            CoTaskProfileOnce.IsChecked = false;
+            CoTaskWriteResetNotice.Visibility = Visibility.Collapsed;
+            if (CoTraceSelected)
+            {
+                _coPreTraceWritePolicy = CoTaskCreate.IsChecked == true ? CoWritePolicy.CreateProject :
+                    CoTaskPatch.IsChecked == true ? CoWritePolicy.PatchProject : CoWritePolicy.StageOnly;
+                _coPreTraceDiagExpanded = CoTaskDiagnostics.IsExpanded;
+                _coPreTraceInspect = CoTaskInspect.IsChecked == true;
+                _coPreTraceVerify = CoTaskVerify.IsChecked == true;
+                _coPreTraceEcho = CoTaskEcho.IsChecked == true;
+                CoTaskStage.IsChecked = true;
+                CoTaskRegister.IsChecked = false;
+                CoTaskPackages.ItemsSource = _coTraceSampleChoices;
+            }
+            else
+            {
+                CoTaskPackages.ItemsSource = _coPackageChoices;
+                CoTaskSelectAll.IsEnabled = true;
+                CoTaskCreate.IsEnabled = _coBinding?.PlannedOutputRoot.Length > 0;
+                CoTaskPatch.IsEnabled = _coCanPatch;
+                if (_coPreTraceWritePolicy == CoWritePolicy.CreateProject && CoTaskCreate.IsEnabled)
+                    CoTaskCreate.IsChecked = true;
+                else if (_coPreTraceWritePolicy == CoWritePolicy.PatchProject && CoTaskPatch.IsEnabled)
+                    CoTaskPatch.IsChecked = true;
+                else
+                {
+                    UpdateCoWriteMode();
+                    CoTaskDiagnostics.IsExpanded = _coPreTraceDiagExpanded;
+                    CoTaskInspect.IsChecked = _coPreTraceInspect && CoTaskInspect.IsEnabled;
+                    CoTaskVerify.IsChecked = _coPreTraceVerify && CoTaskVerify.IsEnabled;
+                    CoTaskEcho.IsChecked = _coPreTraceEcho && CoTaskEcho.IsEnabled;
+                }
+            }
+            UpdateCoSelection(chooseBudget: false);
+            return;
+        }
         // Narrow only. A previous exclusion must survive both directions of the switch.
         bool native = CoHxSelected;
         foreach (var item in _coPackageChoices)
@@ -457,6 +671,7 @@ public partial class MainWindow
 
     private void SelectAllCoPackages(object sender, RoutedEventArgs e)
     {
+        if (CoTraceSelected) return;
         foreach (var item in _coPackageChoices) item.Selected = item.CanSelect && CoTaskSelectAll.IsChecked == true;
         CoTaskPackages.Items.Refresh();
         UpdateCoSelection(chooseBudget: true);
@@ -516,6 +731,8 @@ public partial class MainWindow
         RenderCoTask();
     }
 
+    private bool CoTraceSelected => (_coBinding?.TracePlan != null || _coBinding?.EmuPlan != null) &&
+        CoTaskComponents.Children.OfType<CheckBox>().Any(c => c.Tag is CoTraceContract.Component or CoEmuContract.Component && c.IsChecked == true);
     private bool CoEchoSelected => CoTaskEcho.IsEnabled && CoTaskEcho.IsChecked == true;
     private bool CoHxSelected => _coBinding?.HxPlan != null &&
         CoTaskComponents.Children.OfType<CheckBox>().Any(c => c.Tag is CoHxPlan.Component && c.IsChecked == true);
@@ -547,6 +764,66 @@ public partial class MainWindow
         finally { _coBudgetAutoChanging = false; }
     }
 
+    private static readonly int[] CoDurationPresets = [30, 60, 120, 180, 300];
+    private bool _coDurationAutoChanging;
+    private bool _coTraceFollowUpApproved = true;
+
+    private int? SelectedCoDurationMinutes
+    {
+        get
+        {
+            if (CoTaskDurationMinutes == null) return CoTaskPolicy.DefaultGrantMinutes;
+            string raw = CoTaskDurationMinutes.Text.Trim();
+            if (!int.TryParse(raw, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int minutes))
+                return null;
+            return minutes is >= CoTaskPolicy.MinGrantMinutes and <= CoTaskPolicy.MaxGrantMinutes ? minutes : null;
+        }
+    }
+
+    private TimeSpan? SelectedCoDuration => SelectedCoDurationMinutes is int minutes ? TimeSpan.FromMinutes(minutes) : null;
+
+    private void SetCoDurationMinutes(int minutes)
+    {
+        if (CoTaskDurationPreset == null || CoTaskDurationMinutes == null) return;
+        _coDurationAutoChanging = true;
+        try
+        {
+            int clamped = Math.Clamp(minutes, CoTaskPolicy.MinGrantMinutes, CoTaskPolicy.MaxGrantMinutes);
+            CoTaskDurationMinutes.Text = clamped.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            int idx = Array.IndexOf(CoDurationPresets, clamped);
+            CoTaskDurationPreset.SelectedIndex = idx >= 0 ? idx : CoDurationPresets.Length;
+            CoTaskDurationHint.Visibility = Visibility.Collapsed;
+            CoTaskDurationHint.Text = "";
+        }
+        finally { _coDurationAutoChanging = false; }
+    }
+
+    private void CoDurationPresetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_coDurationAutoChanging || CoTaskDurationMinutes == null || CoTaskDurationPreset == null) return;
+        int idx = CoTaskDurationPreset.SelectedIndex;
+        if (idx >= 0 && idx < CoDurationPresets.Length)
+        {
+            _coDurationAutoChanging = true;
+            try { CoTaskDurationMinutes.Text = CoDurationPresets[idx].ToString(System.Globalization.CultureInfo.InvariantCulture); }
+            finally { _coDurationAutoChanging = false; }
+        }
+        if (CoTaskController?.Snapshot().State == CoTaskState.PendingDecision) UpdateCoSelection();
+    }
+
+    private void CoDurationMinutesChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_coDurationAutoChanging || CoTaskDurationPreset == null || CoTaskDurationMinutes == null) return;
+        _coDurationAutoChanging = true;
+        try
+        {
+            int idx = SelectedCoDurationMinutes is int minutes ? Array.IndexOf(CoDurationPresets, minutes) : -1;
+            CoTaskDurationPreset.SelectedIndex = idx >= 0 ? idx : CoDurationPresets.Length;
+        }
+        finally { _coDurationAutoChanging = false; }
+        if (CoTaskController?.Snapshot().State == CoTaskState.PendingDecision) UpdateCoSelection();
+    }
+
     private void CoBudgetChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_coBudgetAutoChanging || CoTaskController?.Snapshot().State != CoTaskState.PendingDecision) return;
@@ -568,8 +845,16 @@ public partial class MainWindow
             SetCoBudgetIndex(0);
         }
         if (tiers) RefreshCoVolumes(chooseBudget);
+        TimeSpan activeDuration = SelectedCoDuration ?? budget.Duration;
+        if (CoTraceSelected)
+        {
+            CoTaskLimits.Text = $"授权时长 {CoDuration((int)activeDuration.TotalSeconds)}" +
+                (_coBinding.TracePlan != null ? $" · 最多探测 {_coBinding.MaxTraceAttempts} 次" : "") +
+                (_coBinding.EmuPlan != null ? $" · 最多模拟 {_coBinding.MaxEmuAttempts} 次" : "");
+            return;
+        }
         long bytes = SelectedCoBudget ?? budget.MaxBytes;
-        CoTaskLimits.Text = $"工具授权 {CoDuration((int)budget.Duration.TotalSeconds)} · {budget.MaxAttempts} 次尝试 · " +
+        CoTaskLimits.Text = $"工具授权 {CoDuration((int)activeDuration.TotalSeconds)} · {budget.MaxAttempts} 次尝试 · " +
             $"{StageSize(bytes)} · {budget.MaxFiles:N0} 个文件 · 并发 {budget.MaxConcurrency}";
         if (_coWorker is { AvailabilityError: null } worker)
         {
@@ -652,23 +937,67 @@ public partial class MainWindow
         UpdateCoBudget(chooseBudget);
         int selected = _coPackageChoices.Count(c => c.Selected);
         bool native = CoHxSelected;
-        int selectable = _coPackageChoices.Count(c => c.CanSelect);
-        CoTaskSelectAll.Content = native ? "全选可处理的封包" : "全选";
-        CoTaskSelectAll.IsChecked = selectable > 0 && selected == selectable;
-        int excluded = _coPackageChoices.Length - selectable;
-        CoTaskPackageCount.Text = $"已选 {selected}/{selectable} 个{(native ? "可处理的封包" : "封包")}" +
-            (excluded > 0 ? $"（已自动跳过 {excluded} 个不适用的文件）" : "");
-        bool sandbox = CoEchoSelected || native;
+        bool trace = CoTraceSelected;
+        if (trace)
+        {
+            CoTaskSelectAll.Content = "已锁定探测样本";
+            CoTaskSelectAll.IsChecked = true;
+            CoTaskSelectAll.IsEnabled = false;
+            CoTaskPackageCount.Text = $"已自动锁定 {_coTraceSampleChoices.Length} 个只读样本（共 {StageSize(_coTraceSampleChoices.Sum(c => c.SourceBytes))}）";
+        }
+        else
+        {
+            int selectable = _coPackageChoices.Count(c => c.CanSelect);
+            CoTaskSelectAll.Content = native ? "全选可处理的封包" : "全选";
+            CoTaskSelectAll.IsChecked = selectable > 0 && selected == selectable;
+            int excluded = _coPackageChoices.Length - selectable;
+            CoTaskPackageCount.Text = $"已选 {selected}/{selectable} 个{(native ? "可处理的封包" : "封包")}" +
+                (excluded > 0 ? $"（已自动跳过 {excluded} 个不适用的文件）" : "");
+        }
+        bool sandbox = CoEchoSelected || native || trace;
         if (!sandbox || _coProfileSetting) CoTaskProfileOnce.IsChecked = false;
         CoTaskProfileNotice.Visibility = sandbox ? Visibility.Visible : Visibility.Collapsed;
         CoTaskProfileOnce.Visibility = !_coProfileSetting ? Visibility.Visible : Visibility.Collapsed;
         CoTaskProfileMissingHint.Visibility = sandbox && !CoProfileApproved && !_coProfileSetting ? Visibility.Visible : Visibility.Collapsed;
         CoTaskProfileSaved.Visibility = _coProfileSetting ? Visibility.Visible : Visibility.Collapsed;
+        int? durationMinutes = SelectedCoDurationMinutes;
+        if (durationMinutes == null)
+        {
+            CoTaskDurationHint.Text = $"请输入 {CoTaskPolicy.MinGrantMinutes}–{CoTaskPolicy.MaxGrantMinutes} 之间的整数分钟。";
+            CoTaskDurationHint.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            CoTaskDurationHint.Text = "";
+            CoTaskDurationHint.Visibility = Visibility.Collapsed;
+        }
+        if (trace && _coBinding is { } readOnlyBinding)
+        {
+            bool ready = CoProfileApproved && durationMinutes != null;
+            bool allowFollowUp = CoTaskTraceFollowUpExtract.IsChecked == true;
+            CoTaskApprove.IsEnabled = ready;
+            CoTaskApproveHint.Text = !CoProfileApproved
+                ? "请勾选「仅本次任务允许开启隔离沙箱」。"
+                : durationMinutes == null
+                ? $"请输入有效的任务限时（{CoTaskPolicy.MinGrantMinutes}–{CoTaskPolicy.MaxGrantMinutes} 分钟）。"
+                : $"已就绪 · 只读沙箱探测（{_coTraceSampleChoices.Length} 个样本，限时 {durationMinutes} 分钟" +
+                    (readOnlyBinding.TracePlan != null ? $"，最多 {readOnlyBinding.MaxTraceAttempts} 次" : "") +
+                    (readOnlyBinding.EmuPlan != null ? $"，模拟最多 {readOnlyBinding.MaxEmuAttempts} 次" : "") +
+                    (allowFollowUp ? "）· 沙箱只读，探测后允许 AI 常规解包建库" : "）· 仅只读探测，不建库");
+            return;
+        }
+        if (_coPackageChoices.Length == 0 && (_coBinding?.TracePlan != null || _coBinding?.EmuPlan != null))
+        {
+            CoTaskApprove.IsEnabled = false;
+            CoTaskApproveHint.Text = "请勾选只读沙箱探测授权。";
+            return;
+        }
         var missing = new List<string>();
         if (native && _coBinding is { HxPlanCandidates.Length: > 0 } binding &&
             (_coSelectedHxIndex < 0 || _coSelectedHxIndex >= binding.HxPlanCandidates.Length))
             missing.Add("选择解密主程序来源");
         if (CoTaskByteBudget.IsEnabled && SelectedCoBudget == null) missing.Add("选择临时空间上限");
+        if (durationMinutes == null) missing.Add($"输入有效的任务限时（{CoTaskPolicy.MinGrantMinutes}–{CoTaskPolicy.MaxGrantMinutes} 分钟）");
         int invalid = native ? _coPackageChoices.Count(p => p.Selected && !p.HxEligible) : 0;
         if (selected == invalid) missing.Add("在处理范围内勾选至少一个可处理的封包");
         if (invalid > 0) missing.Add($"取消勾选 {invalid} 个不适用的文件");
@@ -682,6 +1011,7 @@ public partial class MainWindow
         else if (!native && !CoEchoSelected && CoTaskInspect.IsChecked != true && CoTaskVerify.IsChecked != true)
             missing.Add(_coBinding?.HxPlan != null
                 ? "勾选解密授权，或在技术详情里选择连接测试"
+                : _coBinding?.TracePlan != null || _coBinding?.EmuPlan != null ? "勾选只读沙箱探测授权，或在技术详情里选择连接测试"
                 : "在技术详情里选择连接测试，常规共解可直接复制指令");
         if (sandbox && !CoProfileApproved) missing.Add("勾选「仅本次任务允许开启隔离沙箱」");
         CoTaskApprove.IsEnabled = missing.Count == 0;
@@ -696,8 +1026,14 @@ public partial class MainWindow
             string action = CoTaskCreate.IsChecked == true ? "自动新建项目" : "补充到当前项目";
             output = action + (CoTaskRegister.IsChecked == true ? "并加入资源库" : "（不加入资源库）");
         }
-        CoTaskApproveHint.Text = $"已就绪 · 已选 {selected} 个{(native ? "可处理的封包" : "封包")} · {output}" +
+        CoTaskApproveHint.Text = $"已就绪 · 已选 {selected} 个{(native ? "可处理的封包" : "封包")} · {output} · 限时 {durationMinutes} 分钟" +
             (SelectedCoBudget is long approved ? $" · 缓存上限 {approved >> 30} GiB" : "");
+    }
+
+    private void CoTraceFollowUpChanged(object sender, RoutedEventArgs e)
+    {
+        if (_coBinding == null) return;
+        UpdateCoSelection();
     }
 
     private void ChangeCoWriteMode(object sender, RoutedEventArgs e)
@@ -715,7 +1051,9 @@ public partial class MainWindow
         if (_coBinding == null) return;
         bool stageOnly = CoTaskStage.IsChecked == true;
         bool native = CoHxSelected;
-        bool diagnostics = stageOnly && !native;
+        bool trace = CoTraceSelected;
+        bool diagnostics = stageOnly && !native && !trace;
+        CoTaskDiagnostics.IsEnabled = !trace;
         if (!diagnostics)
         {
             CoTaskInspect.IsChecked = CoTaskVerify.IsChecked = CoTaskEcho.IsChecked = false;
@@ -724,6 +1062,22 @@ public partial class MainWindow
         CoTaskInspect.IsEnabled = diagnostics && _coBinding.Tools.Contains("mock-inspect");
         CoTaskVerify.IsEnabled = diagnostics && _coBinding.Tools.Contains("mock-verify");
         CoTaskEcho.IsEnabled = diagnostics && _coBinding.Tools.Contains("echo") && _coWorker is { AvailabilityError: null };
+        CoTaskCreate.IsEnabled = !trace && _coBinding.PlannedOutputRoot.Length > 0;
+        CoTaskPatch.IsEnabled = !trace && _coCanPatch;
+        CoTaskWriteModesPanel.Visibility = trace ? Visibility.Collapsed : Visibility.Visible;
+        CoTaskTraceFollowUpPanel.Visibility = trace ? Visibility.Visible : Visibility.Collapsed;
+        if (trace)
+        {
+            CoTaskRegister.IsEnabled = false;
+            CoTaskRegister.IsChecked = false;
+            if (!stageOnly) CoTaskStage.IsChecked = true;
+            bool allowFollowUp = CoTaskTraceFollowUpExtract.IsChecked == true;
+            CoTaskTraceFollowUpHint.Text = allowFollowUp
+                ? "沙箱探测阶段只看不改；收尾后若 AI 还原出封包或解密方法，可继续用常规工具全量解包并加入资源库（常规工具不在沙箱写锁内）。"
+                : "仅做只读探测与分析汇报，不让 AI 建库或写入资源库。";
+            CoTaskWriteHint.Text = "沙箱阶段仅观察读取行为或验证局部函数，不会创建或修改项目。";
+            return;
+        }
         bool real = native && _coBinding.CommitBridge != null;
         bool canRegister = !stageOnly && real && _canRegisterCoProject;
         if (!canRegister) CoTaskRegister.IsChecked = false;
@@ -745,6 +1099,27 @@ public partial class MainWindow
             UpdateCoSelection();
             if (!CoTaskApprove.IsEnabled) return;
         }
+        if (approve && CoTraceSelected)
+        {
+            if (_coProfileSetting) RefreshCoProfileSetting();
+            if (!CoProfileApproved || _coWorker == null || SelectedCoDuration is not { } traceDuration) return;
+            _coWorker.SetProfileConsent(true);
+            var readOnlyTools = new List<string>();
+            var readOnlyComponents = new List<string>();
+            if (_coBinding?.TracePlan != null) { readOnlyTools.Add(CoTraceContract.Action); readOnlyComponents.Add(CoTraceContract.Component); }
+            if (_coBinding?.EmuPlan != null) { readOnlyTools.Add(CoEmuContract.Action); readOnlyComponents.Add(CoEmuContract.Component); }
+            if (!task.Decide(true, [], readOnlyTools.ToArray(), CoWritePolicy.StageOnly, false, readOnlyComponents.ToArray(), null, null, traceDuration))
+            {
+                RevokeActiveCoProfile();
+                CoTaskApproveHint.Text = CoTaskNotice.Text = "未能确认只读沙箱探测授权。若游戏文件已变化，请重新扫描后再试。";
+                return;
+            }
+            _coTraceFollowUpApproved = CoTaskTraceFollowUpExtract.IsChecked == true;
+            CoTaskProfileOnce.IsChecked = false;
+            CoUserDecisionCount++;
+            RenderCoTask();
+            return;
+        }
         var tools = new List<string>();
         if (CoTaskInspect.IsChecked == true) tools.Add("mock-inspect");
         if (CoTaskVerify.IsChecked == true) tools.Add("mock-verify");
@@ -765,7 +1140,7 @@ public partial class MainWindow
         int? candidateIndex = approve && CoHxSelected && _coBinding is { HxPlanCandidates.Length: > 0 }
             ? _coSelectedHxIndex : null;
         if (!task.Decide(approve, packages, tools.ToArray(), strategy,
-                CoTaskRegister.IsEnabled && CoTaskRegister.IsChecked == true, components, SelectedCoBudget, candidateIndex))
+                CoTaskRegister.IsEnabled && CoTaskRegister.IsChecked == true, components, SelectedCoBudget, candidateIndex, approve ? SelectedCoDuration : null))
         {
             RevokeActiveCoProfile();
             // The periodic status refresh replaces CoTaskNotice. Keep the reason next to
@@ -801,22 +1176,67 @@ public partial class MainWindow
     private string CoPairingPrompt(string code, CoTaskSnapshot now)
     {
         bool pending = now.State == CoTaskState.PendingDecision;
+        bool isTrace = IsTraceGranted(now) || (pending && _coBinding is { HxPlan: null } binding &&
+            (binding.TracePlan != null || binding.EmuPlan != null));
+        string traceGuide = Path.Combine(AppContext.BaseDirectory, "skill", "references", "sandbox_trace_guide.md");
         const string pair = "请先调用 bluebox_co_request(pairingCode=...) 配对。";
         string instruction;
         if (pending)
-            instruction = pair + "待我在蓝匣桌面端点击「授权并开始共解」后再继续执行。";
+            instruction = pair + "先建立连接即可，等我在蓝匣桌面端点击「授权并开始共解」后再继续执行任何分析或提取。";
         else if (now.EffectiveMode == "simulation-only")
-            instruction = "已完成授权。" + pair + "本次仅测试连接，不得提取或保存项目。";
+            instruction = "已完成授权。" + pair + "本次仅测试连接，不要提取或保存项目。";
         else if (!CoProfileGranted)
-            instruction = pair + "本次隔离权限已撤销。请核对任务状态，不得调用沙箱解密或提取，也不得改用其他工具绕过限制。仅可继续其余仍获授权的操作。";
+            instruction = now.Tools.Contains(CoTraceContract.Action) || now.Tools.Contains(CoEmuContract.Action)
+                ? pair + "本次隔离权限已撤销。请核对任务状态，不得调用沙箱探测或局部函数模拟，也不要绕过限制。"
+                : pair + "本次隔离权限已撤销。请核对任务状态，不得调用沙箱解密或提取，也不要绕过限制。仅可继续其余仍获授权的操作。";
+        else if (now.EffectiveMode == "trace-only")
+        {
+            bool traceAllowed = now.Tools.Contains(CoTraceContract.Action);
+            bool emuAllowed = now.Tools.Contains(CoEmuContract.Action);
+            bool blind = BlindRoundPaths.Current != null;
+            string goalLine = _coTraceFollowUpApproved
+                ? "任务目标：先在隔离沙箱中做只读探测，收尾后推进静态分析与规则对拍；只要成功还原出封包或解密方案，请继续面向整作全部已还原封包与常规可读封包完成解包、验真建库，并传 register=true 加入资源库" +
+                    (blind ? "（盲测版会登记至本轮独立资源库，不会影响宿主）。" : "。")
+                : "任务目标：本次仅做只读沙箱探测与静态分析，输出清晰的分析结论和已验证范围，不要建库或写入资源库。";
+            instruction = "我已在蓝匣桌面端完成只读沙箱探测授权。\n" +
+                goalLine + "\n" +
+                $"1. {pair}" + (blind ? "（当前为盲测包，请先核对本轮编号与目录边界。）" : "") +
+                $"\n2. 沙箱探测阶段（只读，canCommit=false）：本阶段仅授权 {string.Join("、", now.Tools)}，不写入项目。";
+            if (traceAllowed)
+                instruction += "\n   - 观察读取行为：调用 bluebox_co_invoke(toolId=\"sandbox-io-trace\")，再用 bluebox_co_result 查看 step.traceReport 中的加载模块、缺失文件与封包读取偏移簇。";
+            if (emuAllowed)
+                instruction += "\n   - 验证局部函数：先用 bluebox_pe 确认已授权 32 位 EXE/DLL 的函数 RVA 和调用约定，再调用 bluebox_co_invoke(toolId=\"sandbox-cpu-emu\", emuRequest={...})（大块输入用 file-slice），用 bluebox_co_result 查看 step.emuReport 的返回值、回读字节与停止原因。";
+            instruction += "\n   - 完成全部沙箱步骤后，调用 bluebox_co_finish 收尾。";
+            instruction += "\n3. 静态分析与后续处理：结合 bluebox_pe / bluebox_inspect / bluebox_probe / bluebox_db_query / bluebox_local_engine_verify_oracle / bluebox_local_engine_dry_run 推进分析。" +
+                (_coTraceFollowUpApproved
+                    ? "若存在常规可读封包，或已基于验证证据还原出可用素材，请继续在工作区边界内对整作可解封包调用 bluebox_extract / bluebox_ingest 完成验真建库，并传 register=true 加入资源库" +
+                        (blind ? "（盲测版自动写入本轮独立设置/资源库）。" : "。")
+                    : "本次无需建库或登记资源库。") +
+                "若当前证据仍不足以还原加密，请如实说明卡点与已验证范围，不得虚报。";
+        }
         else
-            instruction = "我已在蓝匣桌面端完成授权。" + pair +
-                (now.Policy == CoWritePolicy.StageOnly ? "仅暂存，不写入项目。" : "请按授权的保存方式整理成果。") +
-                "\n- 已获得本次隔离沙箱授权。请先核对授权范围，只在已授权的封包、预算和保存方式内，自主判断并自由尝试最合适的方案。" +
-                "可结合蓝匣常规 MCP / CLI 工具，按包选择常规直解、沙箱解密或混合分包处理。遇到个别异常包不要中断整作，请继续处理其余已授权封包，如实汇总成功、跳过和失败的结果。";
-        return $"请使用蓝匣（BlueBox）为我{(pending ? "连接" : "继续")}这次加密沙箱共解任务。\n" +
+            instruction = "我已在蓝匣桌面端完成加密沙箱授权。" + pair +
+                (now.Policy == CoWritePolicy.StageOnly ? "本次仅暂存测试，不写入项目。" : "请按已授权的保存方式整理并交付结果。") +
+                "\n- 请在已授权的封包、预算和保存方式内自主推进，可结合蓝匣常规 MCP / CLI 工具，按包选择常规直解、沙箱解密或混合分包处理。遇到个别异常包不要中断整作，继续处理其余已授权封包并如实汇总结果。";
+        string? roundId = !string.IsNullOrWhiteSpace(_coBinding?.BlindRoundId)
+            ? _coBinding.BlindRoundId
+            : BlindRoundPaths.Current?.RoundId;
+        string roundLine = string.IsNullOrWhiteSpace(roundId)
+            ? ""
+            : $"- 本轮盲测编号：{roundId}（启动随包 CLI/MCP 须在子命令前加 --round {roundId} --receipts auto）\n";
+        string guideLine = isTrace && File.Exists(traceGuide)
+            ? $"- 如尚未了解蓝匣流程，请先阅读：{SkillFile} 及只读沙箱探针指引：{traceGuide}\n"
+            : $"- 如尚未了解蓝匣流程，请先阅读：{SkillFile}\n";
+        string targetLine = _coBinding is { SourceRoot.Length: > 0 } b && !pending && now.EffectiveMode != "simulation-only" && CoProfileGranted
+            ? $"\n- 目标目录（只读）：{b.SourceRoot}"
+            : "";
+        return (isTrace
+            ? $"请使用蓝匣（BlueBox）为我{(pending ? "连接" : "继续")}这次只读沙箱探测任务。\n"
+            : $"请使用蓝匣（BlueBox）为我{(pending ? "连接" : "继续")}这次加密沙箱共解任务。\n") +
             $"- 配对码：{code}（敏感凭据，请勿在回复、日志或文档中复述）\n" +
-            $"- 如尚未了解蓝匣流程，请先阅读：{SkillFile}\n- {instruction}";
+            roundLine +
+            guideLine +
+            $"- {instruction}{targetLine}";
     }
 
     private void CopyCoTaskCode(object sender, RoutedEventArgs e)
@@ -855,23 +1275,46 @@ public partial class MainWindow
 
     private static string CoDuration(int seconds) => $"{seconds / 60} 分 {seconds % 60:00} 秒";
 
-    internal static string DescribeCoTaskBudget(CoTaskSnapshot now)
+    private static string DescribeTraceAttempts(CoTaskSnapshot now, int cap)
     {
+        int used = now.Steps.Count(s => s.ToolId == CoTraceContract.Action && s.State != CoStepState.Skipped);
+        return $"剩余探测次数 {Math.Max(0, cap - used)}/{cap}";
+    }
+
+    private static string DescribeReadOnlyAttempts(CoTaskSnapshot now, int traceCap, int emuCap)
+    {
+        var parts = new List<string>();
+        if (now.Tools.Contains(CoTraceContract.Action)) parts.Add(DescribeTraceAttempts(now, traceCap));
+        if (now.Tools.Contains(CoEmuContract.Action))
+        {
+            int used = now.Steps.Count(s => s.ToolId == CoEmuContract.Action && s.State != CoStepState.Skipped);
+            parts.Add($"剩余模拟次数 {Math.Max(0, emuCap - used)}/{emuCap}");
+        }
+        return string.Join(" · ", parts);
+    }
+
+    internal static string DescribeCoTaskBudget(CoTaskSnapshot now, int? maxTraceAttempts = null, int? maxEmuAttempts = null)
+    {
+        if (now.EffectiveMode == "trace-only" && now.State is CoTaskState.Active or CoTaskState.Finalizing)
+            return $"剩余时间 {CoDuration(now.SecondsLeft)} · " +
+                DescribeReadOnlyAttempts(now, maxTraceAttempts ?? CoTraceContract.DefaultMaxTraceAttempts,
+                    maxEmuAttempts ?? CoEmuContract.DefaultMaxEmuAttempts);
         string summary = "";
         if (now.State is CoTaskState.Active or CoTaskState.Finalizing)
             summary = now.HostSecondsLeft is { } seconds
-                ? $" · 保存剩余时间 {CoDuration(seconds)}"
-                : $" · 剩余时间 {CoDuration(now.SecondsLeft)} · 缓存剩余 {StageSize(now.BytesLeft)}";
+                ? $"保存剩余时间 {CoDuration(seconds)}"
+                : $"剩余时间 {CoDuration(now.SecondsLeft)} · 缓存剩余 {StageSize(now.BytesLeft)}";
         if (now.Policy != CoWritePolicy.StageOnly && now.Tools.Contains(CoHxPlan.Extract))
         {
-            summary += now.PublicationState switch
+            string pub = now.PublicationState switch
             {
-                "registered" => "\n项目已保存并加入资源库",
-                "published-pending-registration" => "\n项目已保存，待加入资源库",
-                "published" => "\n项目已保存",
-                "unpublished" => "\n项目尚未保存",
-                _ => "\n项目是否已保存还需确认"
+                "registered" => "项目已保存并加入资源库",
+                "published-pending-registration" => "项目已保存，待加入资源库",
+                "published" => "项目已保存",
+                "unpublished" => "项目尚未保存",
+                _ => "项目是否已保存还需确认"
             };
+            summary = summary.Length == 0 ? pub : summary + "\n" + pub;
             if (now.HxCommit is { } receipt)
                 summary += $" · 已安全过滤可执行文件 {receipt.SkippedExecutableAssets:N0} 项";
         }
@@ -990,6 +1433,8 @@ public partial class MainWindow
         if (step.State is not (CoStepState.Running or CoStepState.Verifying)) return "";
         string stage = progress.Stage switch
         {
+            CoTraceContract.Action => "沙箱只读试运行",
+            CoEmuContract.Action => "局部函数只读验证",
             CoHxPlan.Extract => "提取封包",
             "voice-lookup" => "定向查找语音",
             "script-lookup" => "查找剧本",
@@ -1048,6 +1493,37 @@ public partial class MainWindow
             fromCoTask: true);
     }
 
+    private static string SanitizeTraceFileName(string relativePath)
+    {
+        string name = CoDisplayName(Path.GetFileName(relativePath), "未知文件");
+        if (name.Length <= 32) return name;
+        int end = char.IsHighSurrogate(name[31]) ? 31 : 32;
+        return name[..end] + "…";
+    }
+
+    internal static string DescribeTraceReport(CoTraceReport report)
+    {
+        string detail = $" · 耗时 {report.ElapsedMs:N0} ms · 观测 {report.ArchiveReads.Length} 个封包" +
+            $"（{report.ArchiveReads.Sum(a => a.Clusters.Length)} 组读取段）";
+        if (report.MissingFiles.Length > 0)
+        {
+            var names = report.MissingFiles.Take(2).Select(m => SanitizeTraceFileName(m.RelativePath));
+            detail += $" · 提示缺少 {report.MissingFiles.Length} 个文件（如 {string.Join("、", names)}）";
+        }
+        if (report.Diagnostics.UnhandledException != null) detail += " · 目标程序异常退出（已保留诊断线索）";
+        return detail + (report.StopReason switch
+        {
+            "timeout" => " · 达到观察时限自动停止",
+            "max-events" => " · 达到事件上限自动停止",
+            _ => ""
+        });
+    }
+
+    internal static bool IsTraceGranted(CoTaskSnapshot now) =>
+        now.State is not (CoTaskState.PendingDecision or CoTaskState.Rejected) &&
+        now.Packages.Length == 0 && now.Policy == CoWritePolicy.StageOnly && !now.RegisterOnSuccess &&
+        CoTaskSnapshot.MatchesReadOnlyScope(now.Tools, now.Components);
+
     internal void RenderCoTask()
     {
         if (CoTaskController is not { } task || CurrentCoTaskBroker is not { } broker || _coBinding == null) return;
@@ -1057,26 +1533,33 @@ public partial class MainWindow
         bool active = now.State is CoTaskState.Active or CoTaskState.Finalizing;
         bool retryRegistration = now.HxCommit?.Status == "registration-pending";
         bool real = now.Tools.Contains(CoHxPlan.Extract) && _coBinding.CommitBridge != null;
+        bool trace = IsTraceGranted(now);
         bool paired = broker.IsPaired;
         bool showCode = !paired && now.State is CoTaskState.PendingDecision or CoTaskState.Active;
         if (showCode && !pending && CoTaskCard.Visibility == Visibility.Visible) CoExtractWorkbench.ScrollToTop();
         CoTaskPairing.Visibility = showCode ? Visibility.Visible : Visibility.Collapsed;
         CoTaskPairingStep.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
         CoTaskPairingHint.Text = pending
-            ? "请先点击下方「授权并开始共解」，再复制发给 AI（也可先发给 AI 连接，等授权后自动继续）。"
+            ? "点完下方「授权并开始共解」后，复制启动指令发给 AI 即可开始。"
+            : trace ? (CoProfileGranted ? "已授权只读沙箱探测，复制下方启动指令发给 AI 即可开始。" : "本次隔离权限已撤销，沙箱探测已停用。")
             : now.EffectiveMode == "simulation-only"
-                ? "已授权连接测试！复制下方启动指令发给 AI 即可开始。"
-                : "已授权！复制下方启动指令发给 AI 即可开始。";
-        CoTaskCopyPrompt.Content = pending ? "复制启动指令（待授权）" : "复制发给 AI（含启动引导）";
+                ? "已授权连接测试，复制下方启动指令发给 AI 即可开始。"
+                : "已授权，复制下方启动指令发给 AI 即可开始。";
+        CoTaskCopyPrompt.Content = pending ? "复制指令（待授权）" : "复制启动指令发给 AI";
         if (pending) CoTaskCopyPrompt.ClearValue(StyleProperty);
         else CoTaskCopyPrompt.Style = (Style)FindResource("Primary");
         SetCoTaskCode(showCode ? broker.PairingCode : "");
         CoTaskNotice.Text = now.State switch
         {
-            CoTaskState.PendingDecision when paired => "已配对，请核对游戏和保存方式，点击「授权并开始共解」后 AI 才会开始。",
-            CoTaskState.PendingDecision => "请核对下方授权与保存方式，点击「授权并开始共解」后把配对指令发给 AI。",
-            CoTaskState.Active when showCode => "已授权！现在复制下方启动指令发给 AI 即可开始。" +
-                (now.EffectiveMode == "simulation-only" ? "本次仅测试连接，不提取或写入项目。" : ""),
+            CoTaskState.PendingDecision when paired => "AI 已连接，核对下方选项后点击「授权并开始共解」即可启动。",
+            CoTaskState.PendingDecision => "核对下方选项，确认无误后点击「授权并开始共解」。",
+            CoTaskState.Active when trace && !CoProfileGranted => "本次只读探测已停用，未改动项目。",
+            CoTaskState.Active when trace && showCode => "只读沙箱探测已就绪，请将下方启动指令发给 AI。",
+            CoTaskState.Active when trace => now.Tools.Contains(CoEmuContract.Action)
+                ? "已配对，正在授权范围内执行只读探测与局部函数验证（沙箱阶段不写入项目）。"
+                : "已配对，正在观察游戏读取行为（沙箱阶段不写入项目）。",
+            CoTaskState.Active when showCode => "已授权，请将下方启动指令发给 AI。" +
+                (now.EffectiveMode == "simulation-only" ? "本次仅测试连接，不会提取或写入项目。" : ""),
             CoTaskState.Active when retryRegistration => "项目已经保存。请让当前 AI 重试加入资源库，无需再建项目。",
             CoTaskState.Active when now.HxCommit?.Status == "reopen-failed" =>
                 "项目已经保存。请让当前 AI 重新检查能否打开项目，无需再建项目。",
@@ -1084,6 +1567,8 @@ public partial class MainWindow
             CoTaskState.Active when now.EffectiveMode == "simulation-only" =>
                 "已配对。本次仅测试连接，不提取或写入项目。",
             CoTaskState.Active => "已配对，切换页面不影响共解。",
+            CoTaskState.Finalizing when trace => "正在整理只读沙箱探测结果。",
+            CoTaskState.Completed when trace => "只读沙箱探测已结束。请查看 AI 分析结果，原游戏与项目均未改动。",
             CoTaskState.Finalizing => retryRegistration ? "正在重试加入资源库。" : "正在核对成果，完成后可以在这里查看结果。",
             CoTaskState.Completed when now.HxCommit is { Written: true } =>
                 now.Policy == CoWritePolicy.PatchProject ? "项目已补充，请重新打开查看最新内容。" : "可以打开项目查看结果了。",
@@ -1135,8 +1620,8 @@ public partial class MainWindow
         }
         CoTaskRevokeProfile.Visibility = active && CoProfileGranted ? Visibility.Visible : Visibility.Collapsed;
         if (active && now.HostSecondsLeft == null && !retryRegistration && (now.Tools.Contains("echo") || now.Tools.Contains(CoHxPlan.Action) ||
-            now.Tools.Contains(CoHxPlan.Extract)) && !CoProfileGranted)
-            CoTaskNotice.Text += " 本次隔离权限已撤销，其他已授权工具可继续使用。";
+            now.Tools.Contains(CoHxPlan.Extract) || now.Tools.Contains(CoTraceContract.Action) || now.Tools.Contains(CoEmuContract.Action)) && !CoProfileGranted)
+            CoTaskNotice.Text += trace ? " 本次隔离权限已撤销，沙箱探测已停用。" : " 本次隔离权限已撤销，其他已授权工具可继续使用。";
 
         var binding = _coBinding;
         // A rejected request can contain arbitrary identifiers. Only show names from the prepared binding.
@@ -1144,6 +1629,8 @@ public partial class MainWindow
         {
             string action = step.ToolId switch
             {
+                CoTraceContract.Action => "沙箱只读探测",
+                CoEmuContract.Action => "局部函数只读验证",
                 CoHxPlan.Action => "验真",
                 CoHxPlan.Extract => "提取封包",
                 CoHxPlan.Compose => "合成 CG",
@@ -1158,6 +1645,9 @@ public partial class MainWindow
                 ? " · " + CoDisplayName(Path.GetFileName(path), "游戏封包") : "";
             string detail = step switch
             {
+                { TraceReport: { } report } => DescribeTraceReport(report),
+                { EmuReport: { } report } => $" · 执行 {report.Calls.Length} 个函数 · 回读 {report.Readbacks.Sum(r => r.Length):N0} 字节" +
+                    (report.Ok ? " · 验证完成" : " · 已停止，诊断见技术详情"),
                 { HxCompose: { } cg } => $" · 成图 {cg.ComposedCount:N0} 张 · 复用 {cg.SkippedExistingCount:N0} 张" +
                     (cg.QuotaBlocked ? " · 缓存额度不足，请保留已有成果" : ""),
                 { HxScriptVoice: { } text } => $" · 正文 {text.TotalBodyLines:N0} 条 · 已关联语音 {text.BoundLines:N0} 行" +
@@ -1182,6 +1672,18 @@ public partial class MainWindow
             string tool = binding.Tools.Contains(step.ToolId) ? step.ToolId : "未知工具";
             string package = step.Progress?.CurrentPackageId ?? step.PackageId;
             string label = binding.Packages.ContainsKey(package) ? $" · {package}" : "";
+            if (step.TraceReport is { } tr)
+                return $"{tool} · {step.State} · TraceReport · stopReason={tr.StopReason} · elapsedMs={tr.ElapsedMs} · " +
+                    $"arch={tr.Target.Arch} · exitCode={tr.Target.ExitCode?.ToString() ?? "未知"} · " +
+                    $"模块 {tr.LoadedModules.Length}（非系统 {tr.LoadedModules.Count(m => !m.IsSystem)}） · 缺失文件 {tr.MissingFiles.Length} · " +
+                    $"封包 {tr.ArchiveReads.Length} · 读取簇 {tr.ArchiveReads.Sum(a => a.Clusters.Length)} · " +
+                    $"原始事件 {tr.Diagnostics.TotalRawEvents} · 原始读取 {tr.Diagnostics.TotalRawReads} · " +
+                    $"截断 {tr.Diagnostics.TruncatedEvents} · 过滤 {tr.Diagnostics.FilteredOutEvents} · " +
+                    $"未处理异常 {tr.Diagnostics.UnhandledException ?? "无"}" + (step.Reason == null ? "" : $" · {step.Reason}");
+            if (step.EmuReport is { } emu)
+                return $"{tool} · {step.State} · EmuReport · stopReason={emu.StopReason} · elapsedMs={emu.ElapsedMs} · " +
+                    $"instructions={emu.InsnCount} · memOps={emu.MemOps} · 回读 {emu.Readbacks.Sum(r => r.Length)} 字节" +
+                    (string.IsNullOrEmpty(emu.StopDetail) ? "" : $" · {emu.StopDetail}");
             var selection = step.HxPipeline?.VoiceExtraction ?? step.HxExtract;
             string scope = selection?.EffectiveScope switch
             {
@@ -1220,6 +1722,7 @@ public partial class MainWindow
         CoTaskCancelStep.IsEnabled = current != null;
         CoTaskCurrent.Text = now.State switch
         {
+            CoTaskState.Finalizing when trace => "正在整理只读探测结果",
             CoTaskState.Finalizing => now.FinalizingProgress is { } progress
                 ? DescribeFinalizingProgress(progress) : "正在整理并保存项目",
             CoTaskState.Active when current != null => $"当前步骤　{DescribeStep(current)}",
@@ -1233,21 +1736,33 @@ public partial class MainWindow
         int done = now.Steps.Count(s => s.State == CoStepState.Completed && !PartialStep(s));
         int pendingReview = now.Steps.Count(s => s.State is CoStepState.Skipped or CoStepState.Cancelled or CoStepState.Failed ||
             PartialStep(s));
-        CoTaskCounts.Text = $"完成 {done} 步 · 待核 {pendingReview} 步" + DescribeCoTaskBudget(now);
+        string countsText = DescribeCoTaskBudget(now, _coBinding.MaxTraceAttempts, _coBinding.MaxEmuAttempts);
         if (now.HxCommit is { Written: true } saved)
-            CoTaskCounts.Text += $"\n资源 {saved.Assets:N0} 项 · 台词 {saved.Dialogue:N0} 行 · 关联语音 {saved.VoiceLinks:N0} 行" +
+        {
+            string savedLine = $"资源 {saved.Assets:N0} 项 · 台词 {saved.Dialogue:N0} 行 · 关联语音 {saved.VoiceLinks:N0} 行" +
                 (saved.VoiceFollowUp is { } guidance ? "\n" + guidance : "");
+            countsText = countsText.Length == 0 ? savedLine : countsText + "\n" + savedLine;
+        }
         else if (real && active && now.HxCommit == null)
-            CoTaskCounts.Text += now.Policy switch
+        {
+            string modeLine = now.Policy switch
             {
-                CoWritePolicy.CreateProject => "\n完成后新建项目",
-                CoWritePolicy.PatchProject => "\n完成后补充到当前项目",
-                _ => "\n仅保留临时成果，不写入项目"
+                CoWritePolicy.CreateProject => "完成后新建项目",
+                CoWritePolicy.PatchProject => "完成后补充到当前项目",
+                _ => "仅保留临时成果，不写入项目"
             } + (now.RegisterOnSuccess ? "并加入资源库" : "");
+            countsText = countsText.Length == 0 ? modeLine : countsText + "\n" + modeLine;
+        }
+        CoTaskCounts.Text = countsText;
+        CoTaskCounts.Visibility = countsText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         string technical =
-            $"任务 {now.TaskId} · {now.State} · {now.EffectiveMode} · {now.PublicationState} · {now.Reason}\n" +
+            $"任务 {now.TaskId} · {now.State} · {now.EffectiveMode} · {now.PublicationState} · {now.Reason} · 完成 {done} 步 · 待核 {pendingReview} 步\n" +
             $"范围　{string.Join("、", now.Packages)} · {string.Join("、", now.Tools)} · {now.Policy}\n" +
-            $"剩余 {now.AttemptsLeft} 次尝试 · {now.FilesLeft:N0} 个文件 · {now.BytesLeft:N0} 字节" +
+            (trace
+                ? DescribeReadOnlyAttempts(now, binding.MaxTraceAttempts, binding.MaxEmuAttempts) +
+                    (binding.TracePlan is { } plan ? "\n" + DescribeTracePlan(binding, plan) : "") +
+                    (binding.EmuPlan is { } cpuPlan ? "\n" + DescribeEmuPlan(binding, cpuPlan) : "")
+                : $"剩余 {now.AttemptsLeft} 次尝试 · {now.FilesLeft:N0} 个文件 · {now.BytesLeft:N0} 字节") +
             (now.FinalizingProgress is { } closing ? $"\n宿主收尾　{closing.Stage}" : "") +
             (now.HxCommit is { } receipt
                 ? $"\n{receipt.Status} · 资源 {receipt.Assets:N0} · 文案 {receipt.Dialogue:N0} · 有语音路径 {receipt.VoiceLinks:N0} 行" +
@@ -1256,7 +1771,8 @@ public partial class MainWindow
                     (receipt.SnapshotId is { Length: > 0 } id ? $" · 回滚快照 {id}" : "") +
                     (receipt.Written ? $"\n项目位置　{(now.Policy == CoWritePolicy.PatchProject ? binding.ProjectRoot : binding.PlannedOutputRoot)}" : "")
                 : "") +
-            (!active || now.HxCommit != null ? now.EffectiveMode == "simulation-only"
+            (!active || now.HxCommit != null ? trace ? "\n仅只读沙箱探测，未提取或写入项目。"
+                : now.EffectiveMode == "simulation-only"
                 ? "\n仅诊断演练，未提取或写入项目。"
                 : $"\n写入 {now.Counters.WriteCount} 次 · 登记 {now.Counters.RegisterCount} 次" : "");
         if (now.HxCommit is { FailedStage: not "none" } failed)
@@ -1293,11 +1809,17 @@ public partial class MainWindow
         _coSelectedHxIndex = -1;
         _coBudgetUserOverride = false;
         SetCoBudgetIndex(0);
+        SetCoDurationMinutes(CoTaskPolicy.DefaultGrantMinutes);
         CoTaskByteBudget.IsEnabled = false;
         CoTaskBudgetHint.Text = CoTaskVolumeHint.Text = "";
         CoTaskHxSource.ItemsSource = null;
         CoTaskHxSourcePanel.Visibility = Visibility.Collapsed;
         _coPackageChoices = [];
+        _coCanPatch = false;
+        _coTraceSampleChoices = [];
+        _coPreTraceWritePolicy = CoWritePolicy.StageOnly;
+        _coPreTraceDiagExpanded = _coPreTraceInspect = _coPreTraceVerify = _coPreTraceEcho = false;
+        CoTaskSelectAll.IsEnabled = true;
         CoTaskComponents.Children.Clear();
         CoTaskRegister.IsEnabled = false;
         CoTaskRegister.IsChecked = false;

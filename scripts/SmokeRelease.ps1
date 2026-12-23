@@ -142,6 +142,23 @@ if([string]::IsNullOrWhiteSpace($taskManual) -or ($taskManual -split '\r?\n',2)[
  throw '使用说明缺少标题或「设置 → 软件更新」入口。'
 }
 
+$taskCoEmuPresent = Test-Path -LiteralPath (Join-Path $ReleaseFolder 'tools/co-emu')
+if ($taskCoEmuPresent) {
+ foreach ($emuItem in @(
+   'tools/co-emu/BlueBox.CoEmu.exe','tools/co-emu/source.json',
+   'tools/co-emu/licenses/AUTHORS.TXT','tools/co-emu/licenses/COPYING',
+   'tools/co-emu/licenses/COPYING.LGPL2','tools/co-emu/licenses/COPYING.LIB',
+   'tools/co-emu/licenses/COPYING_GLIB','tools/co-emu/licenses/CREDITS.TXT',
+   'tools/co-emu/licenses/LICENSE','tools/co-emu/licenses/QEMU-LICENSE',
+   'tools/co-emu/licenses/THIRD_PARTY_NOTICES.txt')) {
+  $emuFile = Get-Item -LiteralPath (Join-Path $ReleaseFolder $emuItem) -ErrorAction Stop
+  if ($emuFile.PSIsContainer -or $emuFile.Length -eq 0) { throw ('CoEmu 依赖为空 ' + $emuItem) }
+ }
+ Write-Host 'CoEmu sidecar verified (GPL-2.0-only).'
+} else {
+ Write-Host 'CoEmu sidecar absent (pure MIT lightweight build).'
+}
+
 $null=New-Item -ItemType Directory -Path $ArtifactFolder -Force
 $taskReport=Join-Path $ArtifactFolder '自动检索.json'
 $null=Invoke-BlueBox @('--scan',$GameFolder,'--report',$taskReport)

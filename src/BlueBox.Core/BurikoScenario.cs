@@ -76,7 +76,7 @@ internal static class BurikoScenario
                 if (parsed.Lines.Count > 0 || parsed.Calls.Count > 0) report.ParsedScripts++;
                 result.AddRange(parsed.Lines);
                 calls.AddRange(parsed.Calls);
-                report.Scripts.Add(new { asset.Id, lines = parsed.Lines.Count, resourceCalls = parsed.Calls.Count });
+                report.Scripts.Add(new { asset.Id, lines = parsed.Lines.Count, resourceCalls = parsed.Calls.Count, hasSourceMarkers = parsed.HasSourceMarkers });
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
             { report.FailedScripts++; report.Errors.Add(asset.Id + "：" + ex.Message); }
@@ -119,6 +119,9 @@ internal static class BurikoScenario
         int indexOnly = result.Count(l => l.VoiceStatus == "indexed-reference");
         report.UnresolvedReferences = result.Count(l => l.VoiceStatus is "missing-reference" or "ambiguous-reference");
         report.Pending = ["静态消息限 0x140，控制流、动态配音及外部汉化覆盖待核对。"];
+        int layoutOnly = Math.Max(0, report.ScriptFiles - report.ParsedScripts - report.FailedScripts);
+        if (layoutOnly > 0 && report.ParsedScripts == 0)
+            report.Pending.Add($"有 {layoutOnly} 个脚本通过了 BGI 布局校验但未命中静态 0x140 对白或媒体调用（可能为非剧情脚本或使用了不同显示指令版本）。");
         report.State = project.Document.TextSupport = result.Count > 0 ? "partial" : "unavailable";
         project.Document.VoiceSupport = report.VoiceBindings + indexOnly > 0 ? "partial" : "unavailable";
         project.Document.TextStatus = $"{result.Count:N0} 段 BGI 静态文案，{report.VoiceBindings:N0} 条已核对配音" +
@@ -250,17 +253,19 @@ internal static class BurikoScenario
         {
             if ((operations++ & 4095) == 0) token.ThrowIfCancellationRequested();
             int opcode = Word(code, offset), next = offset + Width(opcode);
-            if ((uint)opcode >= 0x400 || next > end) throw new InvalidDataException("场景指令无效或截断。");
+            if ((uint)opcode >= 0x400 || next > end)
+                throw new InvalidDataException($"场景指令无效或截断（offset=0x{offset:X}，opcode=0x{opcode:X}）。");
             if (opcode is 3 or SourceMarker)
             {
                 int literal = Word(code, offset + 4);
-                if (literal < next || literal >= code.Length) throw new InvalidDataException("场景字符串偏移越界。");
+                if (literal < next || literal >= code.Length)
+                    throw new InvalidDataException($"场景字符串偏移越界（offset=0x{offset:X}，literal=0x{literal:X}）。");
                 end = Math.Min(end, literal);
             }
             else if (opcode == 1) targets.Add(Word(code, offset + 4));
             offset = next;
         }
-        if (offset != end) throw new InvalidDataException("场景指令与字符串池边界不齐。");
+        if (offset != end) throw new InvalidDataException($"场景指令与字符串池边界不齐（offset=0x{offset:X}，end=0x{end:X}）。");
         return (end, targets);
     }
 
@@ -373,7 +378,7 @@ internal static class BurikoScenario
         return reached;
     }
 
-    private static (List<DialogueLine> Lines, List<MediaCall> Calls) Parse(byte[] bytes, string script,
+    private static (List<DialogueLine> Lines, List<MediaCall> Calls, bool HasSourceMarkers) Parse(byte[] bytes, string script,
         IReadOnlyDictionary<int, BurikoSceneImages.Role> imageRoles, CancellationToken token)
     {
         var (start, end, targets, exports) = ReadLayout(bytes, token);
@@ -382,6 +387,22 @@ internal static class BurikoScenario
         var lines = new List<DialogueLine>();
         var calls = new List<MediaCall>();
         Span<Argument> buffer = stackalloc Argument[20];
+        bool hasSourceMarkers = false;
+        for (int at = 0; at < end; at += Width(Word(code, at)))
+        {
+            if (Word(code, at) == SourceMarker)
+            {
+                hasSourceMarkers = true;
+                break;
+            }
+        }
+
+        if (!hasSourceMarkers)
+        {
+            ParseWithoutSourceMarkers(code, start, end, script, targets, reachable, imageRoles, buffer, lines, calls, token);
+            return (lines, calls, false);
+        }
+
         PendingVoice? voice = null;
         int lastSource = -1, operations = 0;
         string? source = null;
@@ -398,7 +419,7 @@ internal static class BurikoScenario
                 lastSource = pointer;
             }
             if (voice != null && (voice.NextMarker != offset || line < voice.Line || !Names.Equals(source, voice.Source) || isTarget)) voice = null;
-            if (source == null || !source.EndsWith(".bss", StringComparison.OrdinalIgnoreCase) || line is < 1 or > 10_000_000)
+            if (string.IsNullOrWhiteSpace(source) || source.Any(char.IsControl) || line is < 1 or > 10_000_000)
                 continue;
 
             int used = 0, instruction = offset + 12;
@@ -417,27 +438,7 @@ internal static class BurikoScenario
             }
             if (opcode == Message && (Matches(arguments, "IIISS") || Matches(arguments, "IIIIS") && arguments[3].Value == 0))
             {
-                string? text = Literal(code, arguments[4].Value, end);
-                string? speaker = arguments[3].Opcode == 3 ? Literal(code, arguments[3].Value, end) : "";
-                if (!string.IsNullOrWhiteSpace(text) && speaker != null &&
-                    !text.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t')))
-                {
-                    var fragment = new DialogueLine
-                    {
-                        Id = script + "#" + instruction / 4, Kind = "script-text", SourceScript = script,
-                        ScriptOffset = start + instruction, SourceLine = line, Original = text, Speaker = speaker,
-                        VoiceStatus = "no-direct-reference",
-                    };
-                    if (voice != null)
-                    {
-                        var call = voice.Call;
-                        fragment.VoiceName = call.Key;
-                        fragment.VoiceCall = new(script, call.Operation, call.Key, call.Offset, voice.Line);
-                        string ruby = voice.ThroughRuby ? "，经相邻的 0x14B 注音" : "";
-                        fragment.VoiceEvidence = $"{call.Operation} @ {call.Offset}{ruby} → 0x140 @ {fragment.ScriptOffset}";
-                    }
-                    lines.Add(fragment);
-                }
+                TryEmitMessage(code, start, end, script, instruction, line, arguments, voice, lines);
             }
             voice = null;
             if (!MediaCalls.TryGetValue(opcode, out var shape) || !Matches(arguments, shape.Arguments)) continue;
@@ -450,6 +451,113 @@ internal static class BurikoScenario
             calls.Add(use);
             if (opcode == MessageVoice) voice = new(use, source, line, instruction + 4);
         }
-        return (lines, calls);
+        return (lines, calls, true);
+    }
+
+    private static void ParseWithoutSourceMarkers(
+        ReadOnlySpan<byte> code, int start, int end, string script, HashSet<int> targets, BitArray? reachable,
+        IReadOnlyDictionary<int, BurikoSceneImages.Role> imageRoles, Span<Argument> buffer,
+        List<DialogueLine> lines, List<MediaCall> calls, CancellationToken token)
+    {
+        PendingVoice? voice = null;
+        int used = 0, pushStart = -1, operations = 0;
+
+        for (int offset = 0; offset < end;)
+        {
+            if ((operations++ & 4095) == 0) token.ThrowIfCancellationRequested();
+            if (targets.Contains(offset))
+            {
+                used = 0;
+                pushStart = -1;
+                voice = null;
+            }
+            int opcode = Word(code, offset);
+            int width = Width(opcode);
+            if (opcode is 0 or 3)
+            {
+                if (used == 0)
+                {
+                    if (voice != null && voice.NextMarker != offset) voice = null;
+                    pushStart = offset;
+                }
+                if (used < buffer.Length)
+                    buffer[used++] = new(opcode, Word(code, offset + 4));
+                else
+                {
+                    used = 0;
+                    pushStart = -1;
+                    voice = null;
+                }
+                offset += width;
+                continue;
+            }
+
+            var arguments = buffer[..used];
+            int stmtStart = pushStart >= 0 ? pushStart : offset;
+            used = 0;
+            pushStart = -1;
+
+            if (opcode == Ruby && voice is { ThroughRuby: false } && voice.NextMarker == stmtStart &&
+                Matches(arguments, "SS") &&
+                Literal(code, arguments[0].Value, end) is { Length: > 0 } &&
+                Literal(code, arguments[1].Value, end) is { Length: > 0 })
+            {
+                voice = voice with { NextMarker = offset + width, ThroughRuby = true };
+                offset += width;
+                continue;
+            }
+
+            if (opcode == Message && (Matches(arguments, "IIISS") || Matches(arguments, "IIIIS") && arguments[3].Value == 0))
+            {
+                PendingVoice? activeVoice = voice != null && voice.NextMarker == stmtStart ? voice : null;
+                TryEmitMessage(code, start, end, script, offset, 0, arguments, activeVoice, lines);
+                voice = null;
+                offset += width;
+                continue;
+            }
+
+            voice = null;
+            if (MediaCalls.TryGetValue(opcode, out var shape) && Matches(arguments, shape.Arguments))
+            {
+                string? key = ResourceLiteral(code, arguments, end);
+                if (!string.IsNullOrWhiteSpace(key))
+                {
+                    var layer = reachable is not null && reachable[stmtStart / 4] && reachable[offset / 4] &&
+                        imageRoles.TryGetValue(opcode, out var role) && role.Accepts(arguments) ? role : null;
+                    var use = new MediaCall(script, shape.Kind, shape.Category, key, opcode, start + offset, layer,
+                        layer is null ? 0 : arguments[^1].Value);
+                    calls.Add(use);
+                    if (opcode == MessageVoice) voice = new(use, "", 0, offset + width);
+                }
+            }
+            offset += width;
+        }
+    }
+
+    private static void TryEmitMessage(
+        ReadOnlySpan<byte> code, int start, int end, string script, int instruction, int line,
+        ReadOnlySpan<Argument> arguments, PendingVoice? voice, List<DialogueLine> lines)
+    {
+        string? text = Literal(code, arguments[4].Value, end);
+        string? speaker = arguments[3].Opcode == 3 ? Literal(code, arguments[3].Value, end) : "";
+        if (string.IsNullOrWhiteSpace(text) || speaker == null ||
+            text.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t')))
+            return;
+
+        var fragment = new DialogueLine
+        {
+            Id = script + "#" + instruction / 4, Kind = "script-text", SourceScript = script,
+            ScriptOffset = start + instruction, SourceLine = line, Original = text, Speaker = speaker,
+            VoiceStatus = "no-direct-reference",
+        };
+        if (voice != null)
+        {
+            var call = voice.Call;
+            fragment.VoiceName = call.Key;
+            fragment.VoiceCall = new(script, call.Operation, call.Key, call.Offset, voice.Line);
+            string ruby = voice.ThroughRuby ? "，经相邻的 0x14B 注音" : "";
+            fragment.VoiceEvidence = $"{call.Operation} @ {call.Offset}{ruby} → 0x140 @ {fragment.ScriptOffset}";
+        }
+        lines.Add(fragment);
     }
 }

@@ -14,13 +14,14 @@ internal sealed class McpError(int code, string message) : Exception(message)
     internal static McpError Parameters(string message) => new(-32602, message);
 }
 
-internal static class McpTools
+internal static partial class McpTools
 {
     private sealed record Field(string Name, string Description, string Type = "string", bool Required = false,
         long Minimum = 0, long Maximum = int.MaxValue, bool AllowEmpty = false, string[]? Choices = null, string? Pattern = null)
     {
         internal Dictionary<string, object> Schema()
         {
+            if (Name == "emuRequest") return EmuRequestSchema();
             var schema = new Dictionary<string, object> { ["type"] = AllowEmpty ? new[] { Type, "null" } : (object)Type, ["description"] = Description };
             if (Type == "string" && !AllowEmpty) schema["minLength"] = 1;
             if (Type == "integer") { schema["minimum"] = Minimum; schema["maximum"] = Maximum; }
@@ -66,6 +67,8 @@ internal static class McpTools
     private static Field Integer(string name, string description, long min, long max) => new(name, description, "integer", Minimum: min, Maximum: max);
 
     private static readonly Field InputPath = Text("path", "Local input file or directory.", true);
+    private static readonly Field PePath = Text("path",
+        "Absolute local PE file, or a safe relative file path under sourceRoot. Never loads or executes the image.", true);
     private static readonly Field GameSource = Text("sourceRoot", "Read-only game directory or one optical image path. Keep descriptor companions beside the image.", true);
     private static readonly Field Output = Text("output", "Destination outside the source/staged directory.", true);
     private static readonly Field Project = Text("project", "BlueBox project directory.", true);
@@ -80,6 +83,8 @@ internal static class McpTools
     private const string HxCompose = "compose-pimg";
     private const string HxAudit = "audit-scripts-voices";
     private const string HxPipeline = "run-pipeline";
+    private const string TraceTool = CoTraceContract.Action;
+    private const string EmuTool = CoEmuContract.Action;
     private const string Identifier = "^[A-Za-z0-9_-]{1,64}$";
     private static readonly Field TaskId = new("taskId", "Desktop task ID issued to this session.", Required: true, Pattern: Identifier);
     private static readonly Field CallId = new("callId", "Logical step ID within this task.", Pattern: Identifier);
@@ -89,12 +94,15 @@ internal static class McpTools
         ["co request"] = new("Pair once with a desktop task. paired=true does not grant permission. If pending-decision, wait for the desktop decision and poll co_status with taskId in this session. Do not request a new code. Check effectiveMode and canCommit. A simulation-only grant never authorizes extraction or project writes.", null,
             TaskId with { Required = false },
             new("pairingCode", "First association only. Copy the 32 hexadecimal digits of the one-time code from the desktop co-extraction task card. Never log or report it.", Pattern: "^[0-9A-Fa-f]{32}$")),
-        ["co invoke"] = new("Run an approved step in the desktop task. Inspect the edition first. Native derivation needs bootstrap-source and temporary container consent. Results stay in staging until co_finish. Reuse callId to replay. Inspect catalogPreview on ambiguous-catalog. Page with a fresh callId only when canResume and hasMore. Stop on quotaBlocked.", null,
+        ["co invoke"] = new("Run an approved step in the desktop task. In trace-only mode check task.tools for sandbox-io-trace (read-only sample I/O) or sandbox-cpu-emu (bounded x86 PE function validation). These actions have no project writes. For extraction inspect the edition first. Native derivation needs bootstrap-source and temporary container consent. Results stay in staging until co_finish. Reuse callId to replay. Inspect catalogPreview on ambiguous-catalog. Page with a fresh callId only when canResume and hasMore. Stop on quotaBlocked.", null,
             TaskId, CallId with { Required = true },
-            new("packageId", "Approved ID. Optional for run-pipeline to narrow extraction to one package. Omit for audit-scripts-voices, edition, single, catalog and staged. Required otherwise.", Pattern: Identifier),
-            new("toolId", "run-pipeline stages extraction, CG and script/voice checks. Retry individual phases with extract-hxv4, compose-pimg or audit-scripts-voices. derive-hxv4-drip verifies one member only.", Required: true,
-                Choices: ["mock-inspect", "mock-verify", "echo", HxTool, HxExtract, HxCompose, HxAudit, HxPipeline]),
+            new("packageId", "Approved ID. Optional for run-pipeline to narrow extraction to one package. Omit for sandbox-io-trace, sandbox-cpu-emu, audit-scripts-voices, edition, single, catalog and staged. Required otherwise.", Pattern: Identifier),
+            new("toolId", "sandbox-io-trace uses the desktop selection only. sandbox-cpu-emu accepts emuRequest against the approved frozen samples. Omit packageId, limit and extraction fields for both. run-pipeline stages extraction, CG and script/voice checks. Retry individual phases with extract-hxv4, compose-pimg or audit-scripts-voices. derive-hxv4-drip verifies one member only.", Required: true,
+                Choices: ["mock-inspect", "mock-verify", "echo", HxTool, HxExtract, HxCompose, HxAudit, HxPipeline, TraceTool, EmuTool]),
             Integer("limit", "Simulation or echo only.", 1, 1024),
+            Integer("traceTimeoutMs", "sandbox-io-trace only. Timeout cap in ms (500-15000). Cannot exceed desktop approval.", 500, 15000),
+            Integer("traceMaxEvents", "sandbox-io-trace only. Raw event cap (16-8192). Cannot exceed desktop approval.", 16, 8192),
+            new("emuRequest", "sandbox-cpu-emu only. Bounded read-only x86 PE function validation.", "object"),
             new("scope", "extract-hxv4 requires member, package or edition. compose-pimg requires single, staged or catalog. Use catalog alone to preview verified CSVs, version conflicts and suggested pairs without rendering. Omit for all other actions.",
                 Choices: ["member", "package", "edition", "single", "staged", "catalog"]),
             Integer("memberIndex", "Zero-based outer index for member scope.", 0, 1_000_000),
@@ -114,15 +122,18 @@ internal static class McpTools
             new("voiceScope", "extract-hxv4 package only. targeted uses verified script references. full retains the entire approved package, including unreferenced members. Omission keeps automatic selection. Check effectiveScope, unselectedMemberCount and guidance.", Choices: ["targeted", "full"]),
             Integer("maxVoices", "New targeted voices per page (default 16 with voicePackageId or voiceScope=targeted). With extract-hxv4 omit maxMembers. Continue with a new callId while hasMoreVoices.", 1, 10_000),
             new("voicePackageId", "Approved voice package ID for targeted extraction from verified script references. Use with audit-scripts-voices or run-pipeline. Must differ from packageId. No paths.", Pattern: Identifier)),
-        ["co status"] = new("Read task.hxPackages with Object.entries (package ID to relative archive). Carry 2/5/10/20s backoff across polling windows, reset only on real progress, not heartbeat alone. Poll for authorization, budgets, publication, steps[].progress and finalizingProgress. Read completedItems/totalItems and writtenBytes. During commit stageCompletedItems/stageTotalItems show phase work, newlyProduced counts assets, and verifying-publication means reopen is in progress. Check effectiveMode, canCommit, allowedPackageCount and missingRequirements before acting. Package indices and queue positions start at one. processedMembers is for the current package.", null, TaskId),
+        ["co status"] = new("Read task.hxPackages with Object.entries (package ID to relative archive). Carry 2/5/10/20s backoff across polling windows, reset only on real progress, not heartbeat alone. Poll for authorization, budgets, publication, steps[].progress and finalizingProgress. Read-only trace and CPU simulation have independent attempt budgets (traceAttempts/emuAttempts); count admitted non-skipped steps by tool, and check step.emuReport after simulation. Read completedItems/totalItems and writtenBytes. During commit stageCompletedItems/stageTotalItems show phase work, newlyProduced counts assets, and verifying-publication means reopen is in progress. Check effectiveMode, canCommit, allowedPackageCount and missingRequirements before acting. Package indices and queue positions start at one. processedMembers is for the current package.", null, TaskId),
         ["co cancel"] = new("Cancel one step by callId. Omit callId only to stop the entire task and revoke its authorization.", null, TaskId, CallId),
-        ["co result"] = new("Read one step receipt or task summary. Check step.hxPipeline, hxExtract, hxCompose, hxScriptVoice and hxEvidence. Use callId for detail when task.hasCondensedHistory is true.", null, TaskId, CallId),
+        ["co result"] = new("Read one step receipt or task summary. Check step.traceReport for read-only I/O observations and step.emuReport for local CPU simulation readbacks, register results, and failure diagnostics. For extraction check step.hxPipeline, hxExtract, hxCompose, hxScriptVoice and hxEvidence. Use callId for detail when task.hasCondensedHistory is true.", null, TaskId, CallId),
         ["co finish"] = new("Finalize using the desktop policy only. Default stage-only writes no project. Finishing a write seals the inputs and blocks further invokes. Check task.publicationState, task.hostSecondsLeft and task.hxCommit. Inspect failedStage, errorCategory, volumes and retryClass. Preserve unpublished staging. Retry only recoverable failures on the same task.", null, TaskId),
         ["capabilities"] = new("List BlueBox engines, formats, operations, and transport capabilities.", null,
             Flag("summary", "Return capability counts, model status, and MCP tool names.")),
-        ["db query"] = new("Query official formats and confirmed local engines by engine ID, extension, or file signature.", null,
+        ["db query"] = new("Query official formats and confirmed local engines by engine ID, extension, file signature, kind, or explicit read-only capability matrix.", null,
             Text("engine", "Registered engine ID."), Text("ext", "File extension, e.g. .psb."),
-            Text("magic", "One to sixteen hexadecimal signature bytes."), Flag("stats", "Include registry statistics.")),
+            Text("magic", "One to sixteen hexadecimal signature bytes."),
+            new("kind", "Filter official formats by kind. Confirmed local engines have unspecified kind and are retained.", Choices: AgentCommands.FormatKinds),
+            new("capability", "Filter by explicit capability (extract, decode, convert, parse-text, restore-script, inspect-only). BlueBox is read-only and never repacks.", Choices: AgentCommands.FormatCapabilities),
+            Flag("stats", "Include registry statistics and global/matched formatMatrix summaries.")),
         ["rules export"] = new("Read the effective organization rules and project layout.", null,
             Text("project", "Optional project directory whose rules should be included."), Rules),
         ["kirikiri inspect"] = new("Inventory a Kirikiri / XP3 edition using static reads only. No game execution, consent prompt, extraction or verification.", "sourceRoot",
@@ -131,6 +142,13 @@ internal static class McpTools
         ["inspect"] = new("Inspect file head, tail, sampled entropy and static PE metadata, or inventory a directory.", "path", InputPath,
             Integer("maxFiles", "Directory scan budget (default 20000).", 1, 200000), Integer("depth", "Directory scan depth (default 10).", 0, 10),
             Flag("hash", "Compute a complete SHA-256 even for large individual files.")),
+        ["pe"] = new("Inspect PE headers, imports and exports, bounded x86/x64 disassembly, or an RVA slice. Read-only static analysis, no image loading or execution.", "path",
+            PePath, Text("sourceRoot", "Optional local directory. If present, path must be relative to it."),
+            new("mode", "info: metadata, disasm: executable RVA, slice: mapped RVA bytes.", Required: true, Choices: ["info", "disasm", "slice"]),
+            new("rva", "Decimal unsigned 32-bit RVA or 0x-prefixed 1–8 hex digits. Required for disasm or slice.", Pattern: "^(0[xX][0-9A-Fa-f]{1,8}|[0-9]{1,10})$"),
+            Integer("count", "disasm only, maximum instruction count (default 80).", 1, 256),
+            Integer("length", "slice only, requested byte count (default 256).", 1, 16384),
+            Flag("structHint", "slice only, aligned integers from the first 64 bytes.")),
         ["probe"] = new("Inspect bounded samples, locate signature candidates, compare script structures, audit staged script maps, verify audio, byte ranges or PNG pixels, or preview a staging manifest.", "path",
             Text("path", "Staging directory for manifest, ranges or script-map. Script accepts one file, a staging directory or project originals. Other modes take one file.", required: true),
             new("mode", "Read-only probe mode. Manifest and script-map take only path and mode. Script reports hypotheses only. Script-map checks provenance without verifying semantics.", Required: true, Choices: CommandLine.ProbeModes),
@@ -221,6 +239,7 @@ internal static class McpTools
         ["issue-proposal submit"] = new("Pass the completed template as draft to save a reader or software issue for local review (pending-review). The user confirms it into the outbox, then manually sends it. Use bluebox_local_engine_propose for verified discoveries outside official coverage.", null),
         ["local-engine preflight"] = new("Read the template for executionKind or validate an inline proposal for that kind. No files are written. An AI recipe needs independent manual verification and cannot use dry-run.", null),
         ["local-engine dry-run"] = new("Check an authorized archive against a mechanical rule and verify bounded samples without writing any files.", null),
+        ["local-engine verify-oracle"] = new("Verify a DeclarativeArchiveSpec (v1 or v2) slice-by-slice against expected oracle bytes or SHA-256 using the exact shared DecodeSlice pipeline. Read-only, writes no files. Requires at least one real sourcePackage slice for each exercised stage.", null),
         ["local-engine propose"] = new("For a target the official library did not recognize, verify an authorized local archive and project, then queue an engine discovery for user confirmation. Report failures of a matched official reader via bluebox_issue_proposal_prepare. " +
             "For sharing a confirmed recipe via 投稿给蓝匣, keep name, engineId, summary, and algorithmNotes free of local paths, user names, credentials, and executable script blocks. " +
             "Use single-segment companionHints without /, \\ or .. and keep the full recipe JSON within 32 KiB. " +
@@ -244,12 +263,13 @@ internal static class McpTools
                     "local-engine propose" => (object)LocalEngineCli.ProposalSchema,
                     "local-engine preflight" => LocalEngineCli.PreflightSchema,
                     "local-engine dry-run" => LocalEngineCli.DryRunSchema,
+                    "local-engine verify-oracle" => LocalEngineCli.VerifyOracleSchema,
                     "voice-align" => VoiceAlignmentSchema(tool),
                     "co invoke" => new
                     {
                         type = "object", properties = tool.Fields.ToDictionary(field => field.Name, field => field.Schema()),
                         required = tool.Fields.Where(field => field.Required).Select(field => field.Name), additionalProperties = false,
-                        @not = new { properties = new { toolId = new { @enum = new[] { HxTool, HxExtract, HxCompose, HxAudit, HxPipeline } } }, required = new[] { "toolId", "limit" } },
+                        @not = new { properties = new { toolId = new { @enum = new[] { HxTool, HxExtract, HxCompose, HxAudit, HxPipeline, TraceTool, EmuTool } } }, required = new[] { "toolId", "limit" } },
                         allOf = CoTaskConstraints()
                     },
                     "issue-proposal prepare" or "issue-proposal submit" or "issue-proposal revise" => IssueProposalCli.Schema(command),
@@ -309,10 +329,12 @@ internal static class McpTools
             {
                 @if = Has("maxVoices"), then = new { anyOf = new[] { ToolIs(HxAudit), ToolIs(HxPipeline), ToolIs(HxExtract) } }
             },
+            new { @if = new { anyOf = new[] { Has("traceTimeoutMs"), Has("traceMaxEvents") } }, then = ToolIs(TraceTool) },
+            new { @if = ToolIs(EmuTool), then = Has("emuRequest"), @else = Exclude("emuRequest") },
             new { @if = Has("scope"), then = new { anyOf = new[] { ToolIs(HxExtract), ToolIs(HxCompose) } } },
             new
             {
-                @if = new { anyOf = new[] { Scope("edition", "single", "staged", "catalog"), ToolIs(HxAudit) } },
+                @if = new { anyOf = new[] { Scope("edition", "single", "staged", "catalog"), ToolIs(HxAudit), ToolIs(TraceTool), ToolIs(EmuTool) } },
                 then = Exclude("packageId"), @else = new { @if = ToolIs(HxPipeline), @else = Has("packageId") }
             },
             new
@@ -333,8 +355,8 @@ internal static class McpTools
 
     private static object Annotations(string command)
     {
-        bool readOnly = command is "capabilities" or "db query" or "rules export" or "inspect" or "kirikiri inspect" or "probe" or "scan"
-            or "diagnose" or "workspace" or "local-engine list" or "local-engine preflight" or "local-engine dry-run" or "issue-proposal list"
+        bool readOnly = command is "capabilities" or "db query" or "rules export" or "inspect" or "kirikiri inspect" or "pe" or "probe" or "scan"
+            or "diagnose" or "workspace" or "local-engine list" or "local-engine preflight" or "local-engine dry-run" or "local-engine verify-oracle" or "issue-proposal list"
             or "issue-proposal show" or "tool-library search" or "tool-library list" or "tool-library get" or "compatibility search"
             or "co status" or "co result";
         return new { readOnlyHint = readOnly, openWorldHint = false,
@@ -502,14 +524,37 @@ internal static class McpTools
                 uniqueImages = number, crossCatalogReused = number, remainingPlans = number, estimatedRemainingBytes = number,
                 writtenBytes = number, lastProgressAtUtc = optionalText, lastEffectiveProgressAtUtc = optionalText
             });
+            static object Rows(int maxItems, object properties) =>
+                new { type = "array", maxItems, items = new { type = "object", properties } };
+            var traceReport = Optional(new
+            {
+                schemaVersion = new { @const = 1 }, mode = new { @const = TraceTool },
+                isolationMode = new { @const = "appcontainer-zero-cap" }, stopReason = text, elapsedMs = number,
+                target = new { type = "object", properties = new
+                {
+                    executable = text, sha256Prefix = text, arch = new { @enum = new[] { "x86", "x64" } },
+                    exitCode = new { type = new[] { "integer", "null" } }
+                } },
+                loadedModules = Rows(128, new { name = text, size = number, isSystem = flag }),
+                missingFiles = Rows(64, new { relativePath = text, openAttempts = number, ntStatus = text }),
+                archiveReads = Rows(32, new
+                {
+                    relativePath = text, fileSize = number, totalReadCalls = number, totalBytesRead = number,
+                    clusters = Rows(32, new { index = number, offset = number, endOffset = number, readCount = number,
+                        totalBytes = number, pattern = text, mode = text, caller = text, filePrefixHex = optionalText })
+                }),
+                diagnostics = new { type = "object", properties = new { unhandledException = optionalText,
+                    totalRawEvents = number, totalRawReads = number, truncatedEvents = number, filteredOutEvents = number } },
+                warnings = names
+            });
             var step = new
             {
                 callId = text, packageId = text, toolId = text, state = text, reason = optionalText, progress,
-                hxEvidence, hxExtract, hxCompose, hxScriptVoice, hxPipeline
+                hxEvidence, hxExtract, hxCompose, hxScriptVoice, hxPipeline, traceReport, emuReport = EmuReportSchema()
             };
             data["type"] = new[] { "object", "null" };
             data["required"] = new[] { "ok", "code" };
-            var mode = new { type = "string", @enum = new[] { "pending", "simulation-only", "stage-only", "commit-ready", "denied", "expired" } };
+            var mode = new { type = "string", @enum = new[] { "pending", "simulation-only", "trace-only", "stage-only", "commit-ready", "denied", "expired" } };
             data["properties"] = new
             {
                 ok = flag, code = text, paired = flag, authorized = flag, retryable = flag, nextAction = optionalText,
@@ -579,6 +624,87 @@ internal static class McpTools
                 truncated = new { type = "boolean" }, nextDetailSkip = new { type = new[] { "integer", "null" } }
             };
         }
+        else if (command == "pe")
+        {
+            var text = new { type = "string" };
+            var optionalText = new { type = new[] { "string", "null" } };
+            var number = new { type = "integer", minimum = 0 };
+            var flag = new { type = "boolean" };
+            data["type"] = new[] { "object", "null" };
+            data["properties"] = new
+            {
+                mode = new { @enum = new[] { "info", "disasm", "slice" } },
+                fileName = text, relativePath = optionalText, fileBytes = number, arch = text,
+                sha256 = text, sha256Prefix = text, isDll = flag, imageBase = text, sizeOfImage = text, entryPointRva = text,
+                sections = new { type = "array", items = new { type = "object", properties = new
+                {
+                    name = text, virtualAddress = number, virtualSize = number, rawOffset = number,
+                    rawSize = number, mappedSize = number, readableRawSize = number, flags = text, hasBssTail = flag
+                } } },
+                imports = new { type = "array", items = new { type = "object", properties = new
+                {
+                    dll = text, bound = flag, symbols = new { type = "array", items = new { type = "object", properties = new
+                    {
+                        name = optionalText, ordinal = new { type = new[] { "integer", "null" } }, symbol = text,
+                        iatRva = new { type = new[] { "integer", "null" } }
+                    } } }
+                } } }, importsTruncated = flag,
+                exports = new { type = "array", items = new { type = "object", properties = new
+                { name = optionalText, ordinal = number, rva = text, forwarded = flag } } }, exportsTruncated = flag,
+                sectionName = text, flags = text, rva = text, requestedCount = number, instructionCount = number,
+                instructions = new { type = "array", items = new { type = "object", properties = new
+                { rva = text, length = number, bytes = text, mnemonic = text, text, invalid = flag, branchTargetRva = optionalText, annotation = optionalText } } },
+                nextRva = optionalText, endOfSection = flag, requestedLength = number, returnedLength = number,
+                rawBytesRead = number, zeroFilledBytes = number, truncated = flag, hex = text, asciiPreview = text,
+                structHint = new { type = new[] { "object", "null" } }
+            };
+        }
+        else if (command is "db query" or "capabilities")
+        {
+            data["type"] = new[] { "object", "null" };
+            data["properties"] = command == "db query"
+                ? new
+                {
+                    filters = new { type = "object" },
+                    formats = new { type = "array" },
+                    localEngines = new { type = "array" },
+                    classification = new { type = "array" },
+                    stats = new { type = new[] { "object", "null" } }
+                }
+                : new
+                {
+                    version = new { type = "string" },
+                    counts = new { type = "object" },
+                    formatMatrix = new { type = "object" },
+                    mcp = new { type = "object" }
+                };
+        }
+        else if (command == "local-engine verify-oracle")
+        {
+            var text = new { type = "string" };
+            var optionalText = new { type = new[] { "string", "null" } };
+            var number = new { type = "integer", minimum = 0 };
+            var optionalNumber = new { type = new[] { "integer", "null" }, minimum = 0 };
+            var flag = new { type = "boolean" };
+            data["type"] = new[] { "object", "null" };
+            data["required"] = new[] { "verified", "schemaValid", "specVersion", "realSliceCaseCount", "cases" };
+            data["properties"] = new
+            {
+                verified = flag, schemaValid = flag, specVersion = number, specDigest = optionalText,
+                sourcePackageSha256Prefix = optionalText, realSliceCaseCount = number,
+                specError = new { type = new[] { "object", "null" }, properties = new { field = text, message = text } },
+                sourceError = optionalText,
+                stageCoverage = new { type = "object", properties = new { directory = flag, payload = flag } },
+                cases = new { type = "array", items = new { type = "object", properties = new
+                {
+                    index = number, stage = text, inputSource = text, inputLength = number, inputSha256 = text,
+                    actualLength = optionalNumber, actualSha256 = optionalText, matched = flag,
+                    firstMismatchOffset = optionalNumber, expectedByteHex = optionalText, actualByteHex = optionalText,
+                    actualHeadHex = optionalText, expectedHeadHex = optionalText,
+                    relativePosition = optionalNumber, error = optionalText
+                } } }
+            };
+        }
         else if (command is "extract" or "diagnose" or "scan" or "decode")
         {
             data["type"] = new[] { "object", "null" };
@@ -603,6 +729,7 @@ internal static class McpTools
                 warningCount = new { type = "integer" }, omittedWarnings = new { type = "integer" }, partial = new { type = "boolean" },
                 issueSummary = new { type = "array", items = new { type = "object" } },
                 receiptChain = new { type = "object", description = "Optional local file digest comparison. Execution remains self-reported." },
+                guide = new { type = "string", description = "Optional allowlisted BlueBox MCP resource URI for on-demand workflow or failure attribution guidance." },
                 exitCode = new { type = "integer" }, data, warnings = new { type = "array", items = new { type = "string" } },
                 error = new { type = new[] { "object", "null" } }, appVersion = new { type = "string" }
             } };
@@ -641,6 +768,7 @@ internal static class McpTools
         if (command == "local-engine propose") return LocalEngineCli.BindMcpProposal(command, arguments);
         if (command == "local-engine preflight") return LocalEngineCli.BindMcpPreflight(command, arguments);
         if (command == "local-engine dry-run") return LocalEngineCli.BindMcpDryRun(command, arguments);
+        if (command == "local-engine verify-oracle") return LocalEngineCli.BindMcpVerifyOracle(command, arguments);
         if (command is "issue-proposal prepare" or "issue-proposal submit" or "issue-proposal revise") return IssueProposalCli.Bind(command, arguments);
         if (command == "tool-library manage") return ToolLibraryCli.Bind(command, arguments);
         var tool = Definitions[command];
@@ -648,6 +776,7 @@ internal static class McpTools
         var values = new Dictionary<string, string?>(StringComparer.Ordinal);
         string? input = null;
         JsonElement voiceRule = default;
+        JsonElement emuRequest = default;
         if (arguments.ValueKind != JsonValueKind.Undefined)
         {
             if (arguments.ValueKind != JsonValueKind.Object) throw McpError.Parameters("arguments must be an object.");
@@ -656,7 +785,7 @@ internal static class McpTools
                 var field = tool.Fields.FirstOrDefault(field => field.Name == property.Name);
                 if (field == null || !seen.Add(field.Name))
                     throw McpError.Parameters(command == "co request" ? "Unknown or duplicate pairing argument." :
-                        "Unknown or duplicate tool argument: " + property.Name);
+                        command == "pe" ? "Unknown or duplicate PE argument." : "Unknown or duplicate tool argument: " + property.Name);
                 if (field.Name == "pairingCode")
                 {
                     if (property.Value.ValueKind != JsonValueKind.String || property.Value.GetString() is not { Length: 32 } code ||
@@ -678,6 +807,13 @@ internal static class McpTools
                             item.GetString() is not { Length: >= 1 and <= 255 }))
                         throw McpError.Parameters("Invalid candidateNames list.");
                     values.Add("--candidate-names", property.Value.GetRawText());
+                    continue;
+                }
+                if (command == "co invoke" && field.Name == "emuRequest")
+                {
+                    if (property.Value.ValueKind != JsonValueKind.Object || HasEmuNull(property.Value))
+                        throw McpError.Parameters("emuRequest must be a non-null object with no null fields.");
+                    emuRequest = property.Value.Clone();
                     continue;
                 }
                 string? value = field.Read(property.Value);
@@ -707,12 +843,16 @@ internal static class McpTools
             throw McpError.Parameters("工具搜索至少需要一项查询条件。浏览请使用 bluebox_tool_list。");
         if (command == "co invoke")
         {
-            var invocation = new CommandLine(command, null, values);
-            var request = invocation.ToCoTask();
+            var invocation = new CommandLine(command, null, values, emuRequest: emuRequest);
+            CoTaskCommand request;
+            try { request = invocation.ToCoTask(); }
+            catch (JsonException) { throw McpError.Parameters("Invalid emuRequest structure."); }
             if (!request.ValidExtractionOptions() || request.ToolId == HxTool && request.Limit != null ||
-                request.ToolId is not (HxAudit or HxPipeline) &&
+                request.ToolId is not (HxAudit or HxPipeline or TraceTool or EmuTool) &&
                 request.Scope is not ("edition" or "single" or "staged" or "catalog") && request.PackageId == null)
-                throw McpError.Parameters("Invalid scope, limit, selector or staged path for this action.");
+                throw McpError.Parameters("Invalid scope, limit, selector, staged path or emuRequest for this action.");
+            if (!CoTaskWire.FitsRequest(new CoRequest(Environment.ProcessId, new string('0', 32), request)))
+                throw McpError.Parameters("invalid-request: serialized request envelope exceeds 4096 bytes.");
             return invocation;
         }
         if (command == "extract")
@@ -736,6 +876,13 @@ internal static class McpTools
             try { CommandLine.ValidateProbe(supplied, McpName); }
             catch (ArgumentException error) { throw McpError.Parameters(error.Message); }
         }
+        if (command == "pe")
+        {
+            var supplied = new Dictionary<string, string?>(values);
+            if (seen.Contains("structHint")) supplied.TryAdd("--struct-hint", null);
+            try { CommandLine.ValidatePe(supplied, input!); }
+            catch (ArgumentException error) { throw McpError.Parameters(error.Message); }
+        }
         if (command != "workspace" && values.ContainsKey("--settings-path") && !values.ContainsKey("--register"))
             throw McpError.Parameters("settingsPath requires register: true.");
         return new CommandLine(command, input, values, voiceRule: voiceRule);
@@ -752,6 +899,16 @@ internal static class McpTools
             var result = await Program.Execute(service, command, report: null, progress, token,
                 coClient: client, pairingCode: pairingCode);
             envelope = Program.ResultEnvelope(command.Name, result, command.Has("--summary"));
+        }
+        catch (ArgumentException error) when (command.Name == "local-engine verify-oracle")
+        {
+            envelope = Program.Failure(command.Name, error);
+            if (record != null)
+            {
+                envelope = record.Attach(envelope);
+                record.Finish(envelope, JsonSerializer.SerializeToUtf8Bytes(envelope, DataJson.LineOptions));
+            }
+            throw McpError.Parameters(error.Message);
         }
         catch (Exception error)
         {

@@ -63,10 +63,40 @@ internal static class DeclarativeArchiveReader
         for (int i = 1; i < ranges.Count; i++)
             if (ranges[i - 1].End > ranges[i].Start) throw Invalid("entries", "声明式封包条目字段相互重叠。");
 
-        invalidField?.Invoke("declarativeSpec.directoryXorHex");
-        LocalEngineArchiveReader.ParseHex(spec.DirectoryXorHex, "directoryXorHex");
-        invalidField?.Invoke("declarativeSpec.payloadXorHex");
-        LocalEngineArchiveReader.ParseHex(spec.PayloadXorHex, "payloadXorHex");
+        if (spec.SpecVersion is not (1 or 2))
+            throw Invalid("specVersion", "声明式封包 specVersion 须为 1 或 2。");
+
+        if (spec.SpecVersion == 1)
+        {
+            if (spec.DirectoryTransforms != null)
+                throw Invalid("directoryTransforms", "specVersion=1 不支持 directoryTransforms，请改用 specVersion=2。");
+            if (spec.DirectoryResetPerEntry != null)
+                throw Invalid("directoryResetPerEntry", "specVersion=1 不支持 directoryResetPerEntry，请改用 specVersion=2。");
+            if (spec.PayloadTransforms != null)
+                throw Invalid("payloadTransforms", "specVersion=1 不支持 payloadTransforms，请改用 specVersion=2。");
+            if (spec.CompressionParameters != null)
+                throw Invalid("compressionParameters", "specVersion=1 不支持 compressionParameters，请改用 specVersion=2。");
+
+            invalidField?.Invoke("declarativeSpec.directoryXorHex");
+            LocalEngineArchiveReader.ParseHex(spec.DirectoryXorHex, "directoryXorHex");
+            invalidField?.Invoke("declarativeSpec.payloadXorHex");
+            LocalEngineArchiveReader.ParseHex(spec.PayloadXorHex, "payloadXorHex");
+            return;
+        }
+
+        // specVersion == 2: strictly forbid legacy XOR fields to prevent double-XOR mistakes.
+        if (spec.DirectoryXorHex != null)
+            throw Invalid("directoryXorHex", "specVersion=2 禁止同时使用 directoryXorHex，请改用 directoryTransforms。");
+        if (spec.PayloadXorHex != null)
+            throw Invalid("payloadXorHex", "specVersion=2 禁止同时使用 payloadXorHex，请改用 payloadTransforms。");
+        DeclarativeTransformPipeline.ValidateTransforms(spec.DirectoryTransforms, "directoryTransforms", invalidField);
+        DeclarativeTransformPipeline.ValidateTransforms(spec.PayloadTransforms, "payloadTransforms", invalidField);
+        if (spec.CompressionParameters is { } lzssParams)
+        {
+            if (spec.Compression != "lzss")
+                throw Invalid("compressionParameters", "compressionParameters 仅在 compression=lzss 时可用。");
+            DeclarativeTransformPipeline.ValidateCompressionParameters(lzssParams, invalidField);
+        }
 
         InvalidDataException Invalid(string field, string message)
         {
@@ -82,11 +112,28 @@ internal static class DeclarativeArchiveReader
         }
     }
 
+    internal static long ResolveDirectoryStart(FileStream file, DeclarativeArchiveSpec spec, out int headerEnd)
+    {
+        bool big = spec.ByteOrder == "big";
+        headerEnd = FieldEnd(spec.Count);
+        long start = spec.DirectoryOffset ?? headerEnd;
+        if (spec.DirectoryOffsetField is { } pointer)
+        {
+            headerEnd = Math.Max(headerEnd, FieldEnd(pointer));
+            ulong target = HeaderField(file, pointer, big);
+            if (target > (ulong)file.Length) throw new InvalidDataException("声明式封包目录指针越界。");
+            start = (long)target;
+        }
+        else if (spec.DirectoryOffsetFromEnd is long distance) start = file.Length - distance;
+        if (start < headerEnd || start >= file.Length) throw new InvalidDataException("声明式封包目录起点越界。");
+        return start;
+    }
+
     internal static IEnumerable<LocalArchiveMember> ReadMembers(FileStream file, string root, DeclarativeArchiveSpec spec,
         CancellationToken token)
     {
         var rows = ReadDirectory(file, root, spec, token);
-        byte[] payloadKey = LocalEngineArchiveReader.ParseHex(spec.PayloadXorHex, "payloadXorHex");
+        byte[] v1PayloadKey = spec.SpecVersion == 1 ? LocalEngineArchiveReader.ParseHex(spec.PayloadXorHex, "payloadXorHex") : [];
         for (int i = 0; i < rows.Count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -99,13 +146,20 @@ internal static class DeclarativeArchiveReader
         {
             byte[]? decoded = null;
             byte xor = 0;
-            if (spec.Compression != "none" || payloadKey.Length > 1)
+            bool useV1SingleByteShortcut = spec.SpecVersion == 1 && spec.Compression == "none" && v1PayloadKey.Length == 1;
+            bool usePipeline = spec.SpecVersion == 2
+                ? spec.Compression != "none" || spec.PayloadTransforms is { Length: > 0 }
+                : spec.Compression != "none" || v1PayloadKey.Length > 1;
+
+            if (usePipeline)
             {
                 byte[] stored = LocalEngineArchiveReader.ReadRange(file, row.Offset, row.StoredLength, token);
-                LocalEngineArchiveReader.ApplyXor(stored, payloadKey, token);
-                decoded = Expand(stored, row.ExpandedLength, spec.Compression, token);
+                decoded = DeclarativeTransformPipeline.DecodePayloadSlice(stored, row.ExpandedLength, spec, token);
             }
-            else if (payloadKey.Length == 1) xor = payloadKey[0];
+            else if (useV1SingleByteShortcut)
+            {
+                xor = v1PayloadKey[0];
+            }
 
             return new ResourceSlice(file.Name, row.Name, row.Offset, row.StoredLength, decoded, "local-declarative")
             {
@@ -123,17 +177,7 @@ internal static class DeclarativeArchiveReader
             throw new InvalidDataException("声明式封包条目数超出范围。");
 
         // Match evidence can include bytes in the directory, especially when inferred from a source prefix.
-        int headerEnd = FieldEnd(spec.Count);
-        long start = spec.DirectoryOffset ?? headerEnd;
-        if (spec.DirectoryOffsetField is { } pointer)
-        {
-            headerEnd = Math.Max(headerEnd, FieldEnd(pointer));
-            ulong target = HeaderField(file, pointer, big);
-            if (target > (ulong)file.Length) throw new InvalidDataException("声明式封包目录指针越界。");
-            start = (long)target;
-        }
-        else if (spec.DirectoryOffsetFromEnd is long distance) start = file.Length - distance;
-        if (start < headerEnd || start >= file.Length) throw new InvalidDataException("声明式封包目录起点越界。");
+        long start = ResolveDirectoryStart(file, spec, out int headerEnd);
 
         var layout = spec.Entries;
         int metadataSize = Math.Max(FieldEnd(layout.Offset), FieldEnd(layout.StoredLength));
@@ -149,15 +193,17 @@ internal static class DeclarativeArchiveReader
         byte[] record = new byte[layout.RecordSize ?? metadataSize];
         Span<byte> nameBuffer = stackalloc byte[MaxNameBytes];
         Span<byte> prefix = stackalloc byte[4];
-        byte[] directoryKey = LocalEngineArchiveReader.ParseHex(spec.DirectoryXorHex, "directoryXorHex");
+        bool resetPerEntry = spec.SpecVersion == 2 && spec.DirectoryResetPerEntry == true;
+        var dirTransform = DeclarativeTransformPipeline.CreateDirectorySession(spec);
         file.Position = start;
         for (int i = 0; i < (int)count; i++)
         {
             token.ThrowIfCancellationRequested();
+            long entryStart = file.Position;
             scoped ReadOnlySpan<byte> nameBytes;
             if (layout.RecordSize != null)
             {
-                ReadDirectoryBytes(record);
+                ReadDirectoryBytes(record, entryStart);
                 var nameField = record.AsSpan(layout.NameOffset, layout.NameLength!.Value);
                 int terminator = nameField.IndexOf((byte)0);
                 nameBytes = terminator >= 0 ? nameField[..terminator] : nameField;
@@ -168,25 +214,25 @@ internal static class DeclarativeArchiveReader
                 if (layout.NameKind == "length-prefixed")
                 {
                     var lengthBytes = prefix[..(layout.NameLengthWidth ?? 1)];
-                    ReadDirectoryBytes(lengthBytes);
+                    ReadDirectoryBytes(lengthBytes, entryStart);
                     ulong length = Number(lengthBytes, big);
                     if (length is 0 or > MaxNameBytes) throw new InvalidDataException("声明式封包名称长度超出范围。");
                     nameLength = (int)length;
-                    ReadDirectoryBytes(nameBuffer[..nameLength]);
+                    ReadDirectoryBytes(nameBuffer[..nameLength], entryStart);
                 }
                 else
                 {
                     nameLength = 0;
                     while (true)
                     {
-                        ReadDirectoryBytes(prefix[..1]);
+                        ReadDirectoryBytes(prefix[..1], entryStart);
                         if (prefix[0] == 0) break;
                         if (nameLength == MaxNameBytes) throw new InvalidDataException("声明式封包名称未在上限内终止。");
                         nameBuffer[nameLength++] = prefix[0];
                     }
                 }
                 nameBytes = nameBuffer[..nameLength];
-                ReadDirectoryBytes(record);
+                ReadDirectoryBytes(record, entryStart);
             }
 
             string name;
@@ -217,13 +263,13 @@ internal static class DeclarativeArchiveReader
         }
         return rows;
 
-        void ReadDirectoryBytes(Span<byte> bytes)
+        void ReadDirectoryBytes(Span<byte> bytes, long entryStart)
         {
-            long position = file.Position - start;
-            if (bytes.Length > available - position) throw new InvalidDataException("声明式封包目录超出范围或读取预算。");
+            long fileRelative = file.Position - start;
+            if (bytes.Length > available - fileRelative) throw new InvalidDataException("声明式封包目录超出范围或读取预算。");
+            long transformPosition = resetPerEntry ? file.Position - entryStart : fileRelative;
             file.ReadExactly(bytes);
-            if (directoryKey.Length > 0)
-                LocalEngineArchiveReader.ApplyXor(bytes, directoryKey, token, (int)(position % directoryKey.Length));
+            dirTransform.Transform(bytes, transformPosition, token);
         }
     }
 
@@ -250,16 +296,4 @@ internal static class DeclarativeArchiveReader
         8 => big ? BinaryPrimitives.ReadUInt64BigEndian(bytes) : BinaryPrimitives.ReadUInt64LittleEndian(bytes),
         _ => throw new InvalidDataException("声明式封包整数字段位宽无效。")
     };
-
-    private static byte[] Expand(byte[] stored, int length, string codec, CancellationToken token)
-    {
-        if (codec == "none") return stored;
-        if (codec == "zstd")
-        {
-            byte[] output = new byte[length];
-            LegacyCompression.Zstandard(stored, output, token);
-            return output;
-        }
-        return LegacyCompression.DecodeStream(stored, codec, length, token);
-    }
 }

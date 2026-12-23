@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 官方插件仓库（BlueBox-Plugins）
+    url: https://github.com/rsh-cyber/BlueBox-Plugins
+    about: 查看官方扩展插件目录与第三方插件编写指南
+  - name: 最新版本下载（Releases）
+    url: https://github.com/rsh-cyber/BlueBox/releases/latest
+    about: 下载最新绿色完整版（*-full.zip）或查看历史更新记录

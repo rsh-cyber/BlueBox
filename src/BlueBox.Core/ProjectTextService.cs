@@ -215,7 +215,9 @@ public static class ProjectTextService
         }
         else {report.Mode="未接入的脚本配置";project.Document.TextSupport="unavailable";project.Document.VoiceSupport="unavailable";project.Document.TextStatus=ParserUnavailableStatus;}
         if(!hadNativeDialogue || report.Errors.Count==0)GameEntrances.MergeText(project,report,token);
-        var saveVoiceSummary=buildVoiceIndex && report.Errors.Count==0?CrossEntranceVoiceIndex.Run(project,report,token):null;
+        var saveVoiceSummary = buildVoiceIndex && (report.Errors.Count == 0 ||
+            (project.Document.Engine == BurikoArchive.Engine && report.ParsedScripts > 0 && !hadNativeDialogue))
+            ? CrossEntranceVoiceIndex.Run(project, report, token) : null;
         AppendTranslationStatus(project);
         if(report.Semantic.Suggestions>0)project.Document.TextStatus+=$"，{report.Semantic.Suggestions:N0} 条汉化台词有待核原句建议";
         report.SameRecordJapanese=project.Lines.Count(l=>l.PsbReference!=null || l.PatchReadings?.Any(p=>p.PsbReference!=null)==true);

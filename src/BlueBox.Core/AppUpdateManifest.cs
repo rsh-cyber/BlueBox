@@ -211,6 +211,8 @@ public sealed record AppUpdateManifest
         }
         foreach (string path in paths)
             UpdateInstallPathPolicy.RejectFileAncestor(path, paths);
+        UpdateInstallPathPolicy.ValidateTraceTriplet(paths);
+        UpdateInstallPathPolicy.ValidateEmuSet(paths);
     }
 
     private static void WriteOptionalArray(Utf8JsonWriter writer, string name, IReadOnlyList<string>? values)

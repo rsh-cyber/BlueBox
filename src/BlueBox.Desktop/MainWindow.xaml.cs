@@ -15,7 +15,7 @@ using Microsoft.Win32;
 
 namespace BlueBox.Desktop;
 
-public enum WorkspacePage { Library, Extraction, Results, Composition, Help, Videos, CoExtract, TranslationSettings, Updates, TelemetrySettings, CoPermissions }
+public enum WorkspacePage { Library, Extraction, Results, Composition, Help, Videos, CoExtract, TranslationSettings, Updates, Plugins, TelemetrySettings, CoPermissions }
 
 public partial class MainWindow : Window, INotifyPropertyChanged
 {
@@ -180,7 +180,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         if (page != WorkspacePage.Results) { CancelFiltering(); CancelOpening(); }
         StopAudioCore(); StopVideoPreview(); CurrentPage = page;
-        bool isSettingsPage = page is WorkspacePage.TranslationSettings or WorkspacePage.Help or WorkspacePage.Updates or WorkspacePage.TelemetrySettings or WorkspacePage.CoPermissions;
+        bool isSettingsPage = page is WorkspacePage.TranslationSettings or WorkspacePage.Help or WorkspacePage.Updates or WorkspacePage.Plugins or WorkspacePage.TelemetrySettings or WorkspacePage.CoPermissions;
         if (isSettingsPage) _lastSettingsPage = page;
         LibraryView.Visibility = page == WorkspacePage.Library ? Visibility.Visible : Visibility.Collapsed;
         ExtractionView.Visibility = page == WorkspacePage.Extraction ? Visibility.Visible : Visibility.Collapsed;
@@ -206,6 +206,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ComposerNavButton.Tag = page == WorkspacePage.Composition ? "selected" : "";
         NavHelp.Tag = page == WorkspacePage.Help ? "selected" : "";
         NavUpdate.Tag = page == WorkspacePage.Updates ? "selected" : "";
+        PluginMarketplaceView.Visibility = page == WorkspacePage.Plugins ? Visibility.Visible : Visibility.Collapsed;
+        NavPlugins.Tag = page == WorkspacePage.Plugins ? "selected" : "";
+        if (page == WorkspacePage.Plugins) PluginMarketplaceView.Bind(_appUpdateRoot, _settingsStore);
         TelemetrySettingsView.Visibility = page == WorkspacePage.TelemetrySettings ? Visibility.Visible : Visibility.Collapsed;
         NavTelemetrySettings.Tag = page == WorkspacePage.TelemetrySettings ? "selected" : "";
         CoPermissionsView.Visibility = page == WorkspacePage.CoPermissions ? Visibility.Visible : Visibility.Collapsed;
@@ -265,6 +268,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (!CanStartAction) return;
         Navigate(WorkspacePage.Updates);
+    }
+    private void ShowPlugins(object sender, RoutedEventArgs e)
+    {
+        if (!CanStartAction) return;
+        Navigate(WorkspacePage.Plugins);
     }
     private async void ShowTaskResult(object sender, RoutedEventArgs e)
     {

@@ -12,6 +12,8 @@ internal static class Task044PortableUpdateTests
     private const string OldVersion = "0.5.27";
     private const string Worker = "tools/co-worker/BlueBox.CoWorker.x86.exe";
     private const string WorkerReceipt = "tools/co-worker/source.json";
+    private static readonly string[] TraceFiles =
+        ["tools/co-trace/BlueBox.CoTrace.x86.exe", "tools/co-trace/BlueBox.CoTrace.x64.exe", "tools/co-trace/source.json"];
     private static readonly (string Name, string Content)[] ApplicationFiles =
     [
         ("BlueBox.exe", "new-launcher"),
@@ -42,6 +44,69 @@ internal static class Task044PortableUpdateTests
             Require(!File.Exists(Path.Combine(item.Root, "escaped.dll")), "ZIP traversal reached outside the payload.");
         });
 
+        check("TASK-044 co-trace rejects partial, foreign and incorrectly cased updates and removals", () =>
+        {
+            var item = new Fixture(root);
+            foreach (string path in TraceFiles.Concat(["tools/co-trace/fixtures/fixture.exe","tools/Co-Trace/source.json",
+                "tools/co-trace/BlueBox.CoTrace.X64.exe","tools/co-trace/unknown.dll","tools/co-trace"]))
+                Reject(() => item.Prepare(item.Zip(ApplicationFiles.Append((path,"bad")))));
+            foreach (int count in new[]{1,2})
+            {
+                Reject(() => item.Prepare(item.Zip(ApplicationFiles.Concat(TraceFiles.Take(count).Select(name => (name,"new"))))));
+                Reject(() => item.Prepare(item.Zip(ApplicationFiles), removals: TraceFiles.Take(count).ToArray()));
+            }
+            Reject(() => item.Prepare(item.Zip(ApplicationFiles.Concat(TraceFiles.Select(name => (name.ToUpperInvariant(),"bad"))))));
+        });
+        check("TASK-044 co-trace complete update and complete deletion", () =>
+        {
+            var item = new Fixture(root);
+            foreach (string name in TraceFiles) item.Write(name,"old");
+            var update = item.Prepare(item.Zip(ApplicationFiles.Concat(TraceFiles.Select(name => (name,"new")))));
+            Require(Finish(Start(PortableUpdateApplier.StageInstallAndCreateRunner(update,0,OldVersion))) == 0,"Triplet install failed.");
+            foreach (string name in TraceFiles) item.CheckFile(name,"new");
+            var deletion = new Fixture(root);
+            foreach (string name in TraceFiles) deletion.Write(name,"old");
+            var remove = deletion.Prepare(deletion.Zip(ApplicationFiles),removals:TraceFiles);
+            Require(Finish(Start(PortableUpdateApplier.StageInstallAndCreateRunner(remove,0,OldVersion))) == 0,"Triplet removal failed.");
+            foreach (string name in TraceFiles) Require(!File.Exists(Path.Combine(deletion.Root,name)),"Trace file survived deletion.");
+        });
+        check("TASK-044 co-emu rejects partial/foreign paths and applies complete 11-file update and deletion via runner", () =>
+        {
+            var emuFiles = UpdateInstallPathPolicy.CoEmuFiles;
+            var item = new Fixture(root);
+            foreach (string bad in new[]
+            {
+                "tools/co-emu/fixtures/CoEmuFixture.x86.dll",
+                "tools/Co-Emu/source.json",
+                "tools/co-emu/BlueBox.CoEmu.EXE",
+                "tools/co-emu/licenses/UNKNOWN.txt"
+            })
+                Reject(() => item.Prepare(item.Zip(ApplicationFiles.Append((bad, "bad")))));
+            Reject(() => item.Prepare(item.Zip(ApplicationFiles.Concat(emuFiles.Take(2).Select(n => (n, "partial"))))));
+            Reject(() => item.Prepare(item.Zip(ApplicationFiles), removals: emuFiles.Take(2).ToArray()));
+
+            foreach (string name in emuFiles) item.Write(name, "old");
+            var update = item.Prepare(item.Zip(ApplicationFiles.Concat(emuFiles.Select(name => (name, "new")))));
+            Require(Finish(Start(PortableUpdateApplier.StageInstallAndCreateRunner(update, 0, OldVersion))) == 0, "CoEmu 11-file install failed.");
+            foreach (string name in emuFiles) item.CheckFile(name, "new");
+
+            var deletion = new Fixture(root);
+            foreach (string name in emuFiles) deletion.Write(name, "old");
+            var remove = deletion.Prepare(deletion.Zip(ApplicationFiles), removals: emuFiles);
+            Require(Finish(Start(PortableUpdateApplier.StageInstallAndCreateRunner(remove, 0, OldVersion))) == 0, "CoEmu 11-file removal failed.");
+            foreach (string name in emuFiles) Require(!File.Exists(Path.Combine(deletion.Root, name)), "CoEmu file survived deletion.");
+        });
+        check("TASK-044 tools/plugins is permanently protected across updates and removals", () =>
+        {
+            var item = new Fixture(root);
+            item.Write("tools/plugins/demo/keep.txt", "user-plugin");
+            Reject(() => item.Prepare(item.Zip(ApplicationFiles.Append(("tools/plugins/demo/keep.txt", "overwrite")))));
+            Reject(() => item.Prepare(item.Zip(ApplicationFiles), removals: ["tools/plugins/demo/keep.txt"]));
+
+            var update = item.Prepare(item.Zip(ApplicationFiles));
+            Require(Finish(Start(PortableUpdateApplier.StageInstallAndCreateRunner(update, 0, OldVersion))) == 0, "Normal update failed with installed plugin present.");
+            item.CheckFile("tools/plugins/demo/keep.txt", "user-plugin");
+        });
         check("TASK-044 verifies exact archive bytes and staged files", () =>
         {
             var item = new Fixture(root);
@@ -180,8 +245,10 @@ internal static class Task044PortableUpdateTests
             Require(!Directory.Exists(item.Updates), "Fresh startup wrote an updates directory.");
             item.Write(Worker, "old-worker");
             item.Write(WorkerReceipt, "old-receipt");
+            foreach (string name in TraceFiles) item.Write(name,"old-trace");
             var update = item.Prepare(item.Zip(ApplicationFiles.Append(("A-new/new.txt", "added"))
                 .Append((Worker, "new-worker")).Append((WorkerReceipt, "new-receipt"))
+                .Concat(TraceFiles.Select(name => (name,"new-trace")))
                 .Append(("zz-locked.dll", "new-last"))));
             item.Write("zz-locked.dll", "old-last");
             var runner = PortableUpdateApplier.StageInstallAndCreateRunner(update, 0, OldVersion);
@@ -226,6 +293,7 @@ internal static class Task044PortableUpdateTests
             item.CheckOriginalProgram();
             item.CheckFile(Worker, "old-worker");
             item.CheckFile(WorkerReceipt, "old-receipt");
+            foreach (string name in TraceFiles) item.CheckFile(name,"old-trace");
             item.CheckFile("zz-locked.dll", "old-last");
             item.CheckLocalAssets();
             Require(!Directory.Exists(Path.Combine(item.Root, "A-new")), "Recovery left new update files.");
@@ -465,7 +533,7 @@ internal static class Task044PortableUpdateTests
                 Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant());
         }
 
-        public PreparedAppUpdate Prepare(string zip, bool full = false, AppUpdatePackage? package = null, string? target = null)
+        public PreparedAppUpdate Prepare(string zip, bool full = false, AppUpdatePackage? package = null, string? target = null, string[]? removals = null)
         {
             package ??= Package(zip);
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -475,7 +543,8 @@ internal static class Task044PortableUpdateTests
                 PublishedAtUtc = "2026-12-05T00:00:00Z",
                 ReleasePageUrl = "https://example.test/releases/v0.5.28",
                 FullPackage = full ? package : null,
-                PatchPackage = full ? null : package
+                PatchPackage = full ? null : package,
+                RemovedFiles = removals
             }.Sign(key.ExportECPrivateKeyPem());
             Require(manifest.VerifySignature(key.ExportSubjectPublicKeyInfoPem()), "The fixture could not sign its manifest.");
             return PortableUpdateApplier.PrepareUpdateAsync(target ?? Root, zip, manifest, package).GetAwaiter().GetResult();

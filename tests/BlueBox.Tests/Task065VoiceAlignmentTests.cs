@@ -635,7 +635,7 @@ internal static class Task065VoiceAlignmentTests
                     ProjectRepository.Open(folder).Lines.Single(row => row.Id == "first").ExternalVoiceAssetId == FirstTrack,
                     "Explicit MCP apply did not persist a verified binding.");
                 var caps = client.Call("bluebox_capabilities", new { summary = true }, contentLength: framed).GetProperty("data");
-                Require(Int(caps.GetProperty("counts"), "mcpTools") == tools.GetArrayLength() && Int(caps.GetProperty("counts"), "operations") == 36 &&
+                Require(Int(caps.GetProperty("counts"), "mcpTools") == tools.GetArrayLength() && Int(caps.GetProperty("counts"), "operations") == 37 &&
                     caps.GetProperty("version").GetString() == AppUpdateService.CurrentVersion, "Public capabilities disagree with negotiated release.");
             });
 

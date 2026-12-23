@@ -27,7 +27,7 @@ internal static class Task050LocalEngineProtocolTests
             var tools = client.Request("tools/list").GetProperty("result").GetProperty("tools");
             var names = tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString())
                 .Where(name => name!.StartsWith("bluebox_local_engine_", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
-            Require(names.SetEquals([ListTool, "bluebox_local_engine_preflight", "bluebox_local_engine_dry_run", ProposeTool, "bluebox_local_engine_withdraw"]),
+            Require(names.SetEquals([ListTool, "bluebox_local_engine_preflight", "bluebox_local_engine_dry_run", "bluebox_local_engine_verify_oracle", ProposeTool, "bluebox_local_engine_withdraw"]),
                 "MCP must advertise local engine inspection and proposal tools without formal engine management.");
             var schema = tools.EnumerateArray().Single(tool => tool.GetProperty("name").GetString() == ProposeTool)
                 .GetProperty("inputSchema");
@@ -109,9 +109,37 @@ internal static class Task050LocalEngineProtocolTests
             new LocalEngineStore(portable).ConfirmProposal(id, CancellationToken.None);
             var query = InvokeFrom(executable, "db", "query", "--ext", "bbtf", "--portable-root", portable, "--quiet");
             Expect(query, 0, "db query");
+            var confirmed = query.Data.GetProperty("localEngines").EnumerateArray().Single();
+            var caps = confirmed.GetProperty("capabilities");
             Require(query.Data.GetProperty("formats").GetArrayLength() == 0 &&
-                query.Data.GetProperty("localEngines").EnumerateArray().Single().GetProperty("id").GetString() == id,
-                "The confirmed local record must appear separately from public formats.");
+                confirmed.GetProperty("id").GetString() == id &&
+                caps.GetProperty("readOnly").GetBoolean() && !caps.GetProperty("repack").GetBoolean() &&
+                caps.GetProperty("kind").GetString() == "unspecified" &&
+                !caps.GetProperty("extract").GetBoolean() && caps.GetProperty("aiRecipeOnly").GetBoolean() &&
+                caps.GetProperty("recognition").GetString() == "signature" &&
+                caps.GetProperty("verification").GetString() == "local-ai-recipe",
+                "The confirmed ai-recipe local record must expose accurate read-only capability matrix.");
+
+            var kindImage = InvokeFrom(executable, "db", "query", "--kind", "image", "--portable-root", portable, "--quiet");
+            Expect(kindImage, 0, "db query");
+            Require(!kindImage.Data.GetProperty("filters").GetProperty("localEngineKindFilterApplied").GetBoolean() &&
+                kindImage.Data.GetProperty("localEngines").EnumerateArray().Any(e => e.GetProperty("id").GetString() == id),
+                "Filtering official formats by kind must not silently drop confirmed local ai-recipes.");
+
+            var capInspect = InvokeFrom(executable, "db", "query", "--capability", "inspect-only", "--portable-root", portable, "--quiet");
+            Expect(capInspect, 0, "db query");
+            Require(capInspect.Data.GetProperty("localEngines").EnumerateArray().Select(e => e.GetProperty("id").GetString()).SequenceEqual([id]),
+                "capability=inspect-only must retain ai-recipe local engines.");
+
+            var capExtract = InvokeFrom(executable, "db", "query", "--capability", "extract", "--portable-root", portable, "--quiet");
+            Expect(capExtract, 0, "db query");
+            Require(capExtract.Data.GetProperty("localEngines").GetArrayLength() == 0,
+                "capability=extract must not include ai-recipe-only local engines.");
+
+            var capDecode = InvokeFrom(executable, "db", "query", "--capability", "decode", "--portable-root", portable, "--quiet");
+            Expect(capDecode, 0, "db query");
+            Require(capDecode.Data.GetProperty("localEngines").GetArrayLength() == 0,
+                "Media-specific capability filter must not misreport archive/recipe local engines.");
         });
 
         test("TASK-050 CLI uses one isolated library from patch and confirmation through extraction and rollback", () =>
@@ -147,6 +175,14 @@ internal static class Task050LocalEngineProtocolTests
                 .GetProperty("proposal").GetProperty("id").GetString()!;
             var store = new LocalEngineStore(portable);
             store.ConfirmProposal(id);
+
+            var mechQuery = Isolated("db", "query", "--capability", "extract");
+            var mechRow = mechQuery.GetProperty("localEngines").EnumerateArray().Single(e => e.GetProperty("id").GetString() == id);
+            var mechCaps = mechRow.GetProperty("capabilities");
+            Require(mechCaps.GetProperty("readOnly").GetBoolean() && !mechCaps.GetProperty("repack").GetBoolean() &&
+                mechCaps.GetProperty("extract").GetBoolean() && !mechCaps.GetProperty("aiRecipeOnly").GetBoolean() &&
+                mechCaps.GetProperty("verification").GetString() == "local-confirmed",
+                "Confirmed declarative-archive local engine matrix mismatch.");
 
             var defaultScan = InvokeFrom(executable, "scan", game, "--quiet");
             Require(defaultScan.Json.GetProperty("ok").GetBoolean() &&

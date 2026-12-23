@@ -129,6 +129,94 @@ internal static class Program
             TopicCEditionInventoryTests.Run(Root, Test);
             return WriteReport();
         }
+        if (args.Length == 2 && args[0] == "--check-c1-trace-real")
+        {
+            Root = TopicCTraceRealSampleTests.ValidateRoot(args[1]);
+            Directory.CreateDirectory(Root);
+            TopicCTraceRealSampleTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c1-trace-desktop")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            TopicCDesktopTests.RunTraceDesktop(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c2-pe")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            TopicCPeStaticTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c2-emu")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            TopicCEmuTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c2-m4-real")
+        {
+            Root = TopicCEmuRealSampleTests.ValidateRoot(args[1]);
+            Directory.CreateDirectory(Root);
+            _ = DataJson.Japanese;
+            TopicCEmuRealSampleTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c1-perf")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            Test("CoTask source proof performance", () => TopicCPerformanceTests.Sources(Root));
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-task130")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            Task130VerifyOracleTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-plugins")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            InitializeWpfFixtures();
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            PluginMarketplaceTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-bgi")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            _ = DataJson.Japanese;
+            BurikoTests.Run(Root, Test);
+            BurikoEvidenceTests.Run(Root, Test);
+            BurikoVisualEvidenceTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-c1-trace-policy")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            TopicCTracePolicyMcpTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] is "--check-c1-trace" or "--check-c1-trace-host")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            TopicCTraceHostTests.Run(Root, Test);
+            return WriteReport();
+        }
+        if (args.Length == 2 && args[0] == "--check-skill")
+        {
+            Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
+            Task032SkillTests.Run(Test);
+            return WriteReport();
+        }
         if (args.Length == 2 && args[0] == "--check-c1-isolation")
         {
             Root = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;

@@ -7,15 +7,22 @@ namespace BlueBox.Cli;
 
 internal sealed class CommandLine(string name, string? input, Dictionary<string, string?> options,
     LocalEngineProposal? proposal = null, JsonElement voiceRule = default, JsonElement issueInput = default,
-    ToolLibraryCli.Change? toolChange = null, JsonElement preflight = default)
+    ToolLibraryCli.Change? toolChange = null, JsonElement preflight = default, JsonElement emuRequest = default,
+    LocalEngineOracleRequest? oracleRequest = null)
 {
     internal ToolLibraryCli.Change? ToolChange { get; } = toolChange;
     internal string Name { get; } = name;
     internal string? Input { get; } = input;
     internal LocalEngineProposal? Proposal { get; } = proposal;
+    internal LocalEngineOracleRequest? OracleRequest { get; } = oracleRequest;
     internal JsonElement VoiceRule { get; } = voiceRule;
     internal JsonElement Preflight { get; } = preflight;
     internal JsonElement IssueInput { get; } = issueInput;
+    internal JsonElement EmuRequest { get; } = emuRequest;
+    private static readonly JsonSerializerOptions EmuJson = new(CoTaskWire.Json)
+    {
+        RespectRequiredConstructorParameters = true
+    };
     // MCP binds these fields after schema validation. Parse deliberately has no noninteractive co commands.
     internal bool IsCoTask => Name.StartsWith("co ", StringComparison.Ordinal);
     internal CoTaskCommand ToCoTask() => new(Name[3..], Get("--task-id"), Get("--call-id"),
@@ -27,7 +34,9 @@ internal sealed class CommandLine(string name, string? input, Dictionary<string,
         ExportLayers: Get("--export-layers") is { } export ? bool.Parse(export) : null,
         CgListPath: Get("--cg-list-path"), DiffMapPath: Get("--diff-map-path"), LayerId: Number("--layer-id"),
         MaxScripts: Number("--max-scripts"), MaxVoices: Number("--max-voices"), VoicePackageId: Get("--voice-package-id"),
-        VoiceScope: Get("--voice-scope"));
+        VoiceScope: Get("--voice-scope"), TraceTimeoutMs: Number("--trace-timeout-ms"),
+        TraceMaxEvents: Number("--trace-max-events"), EmuRequest: EmuRequest.ValueKind == JsonValueKind.Undefined
+            ? null : EmuRequest.Deserialize<CoEmuRequestSpec>(EmuJson));
     internal bool IsLocalEngine => Name.StartsWith("local-engine ", StringComparison.Ordinal);
     internal bool IsTelemetry => Name.StartsWith("telemetry ", StringComparison.Ordinal);
     internal bool IsLocalEngineManagement => Name is "local-engine confirm" or "local-engine delete" or "local-engine reject"
@@ -53,10 +62,10 @@ internal sealed class CommandLine(string name, string? input, Dictionary<string,
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
         { "--output-json", "--target-package", "--engine", "--ext", "--magic", "--max-files", "--depth", "--exclude-source-list",
           "--reader-plan", "--output", "--entrance", "--format", "--sample-limit", "--rules", "--project", "--manifest",
-          "--title", "--source-root", "--patch", "--snapshot", "--settings-path", "--portable-root", "--proposal",
+          "--title", "--source-root", "--patch", "--snapshot", "--settings-path", "--portable-root", "--proposal", "--request",
           "--types", "--total-bytes", "--literal-hex", "--strings-min", "--source-id", "--detail-skip", "--select",
-          "--mode", "--reference", "--anchor", "--offset", "--length", "--scan-bytes", "--max-hits", "--sample-bytes", "--xor-hex", "--expected-size", "--rule",
-          "--stage", "--input-kind", "--recipe-kind", "--has-project", "--has-dialogue", "--has-reference", "--has-patch", "--review-id", "--query", "--limit", "--category", "--source", "--runtime", "--extension", "--id", "--revision" };
+          "--mode", "--reference", "--anchor", "--offset", "--length", "--rva", "--count", "--scan-bytes", "--max-hits", "--sample-bytes", "--xor-hex", "--expected-size", "--rule",
+          "--stage", "--input-kind", "--recipe-kind", "--has-project", "--has-dialogue", "--has-reference", "--has-patch", "--review-id", "--query", "--limit", "--category", "--source", "--runtime", "--extension", "--id", "--revision", "--kind", "--capability" };
     private static readonly HashSet<string> Flags = new(StringComparer.Ordinal)
         { "--skip-existing", "--resume", "--retry-failed",
           "--pretty", "--quiet", "--stats", "--hash", "--no-compose", "--no-semantic", "--parse-text",
@@ -102,11 +111,12 @@ internal sealed class CommandLine(string name, string? input, Dictionary<string,
             "tool-library list" => (2, new[] { "--portable-root", "--limit", "--offset", "--category", "--runtime", "--source" }),
             "tool-library get" or "tool-library manage" => (3, new[] { "--portable-root" }),
             "compatibility search" => (2, new[] { "--query", "--limit" }),
-            "db query" => (2, new[] { "--engine", "--ext", "--magic", "--stats", "--portable-root" }),
+            "db query" => (2, new[] { "--engine", "--ext", "--magic", "--stats", "--portable-root", "--kind", "--capability" }),
             "rules export" => (2, new[] { "--rules", "--project" }),
             "inspect" => (2, new[] { "--max-files", "--depth", "--hash" }),
             "kirikiri inspect" => (3, new[] { "--hash" }),
             "probe" => (2, ProbeKeys),
+            "pe" => (2, new[] { "--mode", "--source-root", "--rva", "--count", "--length", "--struct-hint" }),
             "scan" => (2, new[] { "--exclude-source-list", "--reader-plan", "--portable-root" }),
             "extract" => (2, new[] { "--output", "--no-compose", "--no-semantic", "--entrance", "--exclude-source-list",
                 "--skip-existing", "--resume", "--retry-failed",
@@ -122,6 +132,7 @@ internal sealed class CommandLine(string name, string? input, Dictionary<string,
             "local-engine list" => (2, new[] { "--portable-root", "--settings-path" }),
             "local-engine preflight" => (2, new[] { "--recipe-kind", "--proposal" }),
             "local-engine dry-run" => (3, new[] { "--proposal", "--sample-limit" }),
+            "local-engine verify-oracle" => (3, new[] { "--request" }),
             "local-engine propose" => (3, new[] { "--portable-root", "--settings-path", "--project", "--proposal" }),
             "local-engine confirm" or "local-engine reject" or "local-engine delete" or "local-engine withdraw" or "local-engine rollback"
                 => (3, new[] { "--portable-root", "--settings-path" }),
@@ -167,6 +178,11 @@ internal sealed class CommandLine(string name, string? input, Dictionary<string,
             if (!values.ContainsKey("--proposal")) throw new ArgumentException("local-engine dry-run 需要 --proposal。");
             if (values.ContainsKey("--output-json")) throw new ArgumentException("local-engine dry-run 仅向标准输出返回结果，不接受 --output-json。");
         }
+        if (command == "local-engine verify-oracle")
+        {
+            if (!values.ContainsKey("--request")) throw new ArgumentException("local-engine verify-oracle 需要 --request。");
+            if (values.ContainsKey("--output-json")) throw new ArgumentException("local-engine verify-oracle 仅向标准输出返回结果，不接受 --output-json。");
+        }
         if (command == "local-engine propose" && (!values.ContainsKey("--proposal") || !values.ContainsKey("--project")))
             throw new ArgumentException("local-engine propose 需要 --project 与 --proposal。");
         if ((localEngine || telemetry) && values.ContainsKey("--settings-path") && values.ContainsKey("--portable-root"))
@@ -184,7 +200,30 @@ internal sealed class CommandLine(string name, string? input, Dictionary<string,
             _ when localEngine => words[2],
             _ => words[1]
         };
+        if (command == "pe") ValidatePe(values, input!);
         return new(command, input, values);
+    }
+
+    internal static void ValidatePe(Dictionary<string, string?> values, string path)
+    {
+        if (values.ContainsKey("--output-json")) throw new ArgumentException("pe 仅向标准输出返回结果。");
+        string? root = values.GetValueOrDefault("--source-root");
+        if (values.ContainsKey("--source-root") && string.IsNullOrWhiteSpace(root))
+            throw new ArgumentException("pe 的 sourceRoot 不可为空。");
+        PeStaticAnalyzer.ValidatePathShape(path, root);
+
+        string? mode = values.GetValueOrDefault("--mode");
+        bool hasRva = values.ContainsKey("--rva"), hasCount = values.ContainsKey("--count"),
+            hasLength = values.ContainsKey("--length"), hasHint = values.ContainsKey("--struct-hint");
+        bool NumberInRange(string key, int maximum) =>
+            !values.ContainsKey(key) || int.TryParse(values.GetValueOrDefault(key), NumberStyles.None,
+                CultureInfo.InvariantCulture, out int number) && number >= 1 && number <= maximum;
+        if (mode == "info" && !hasRva && !hasCount && !hasLength && !hasHint) return;
+        if (mode == "disasm" && hasRva && PeStaticAnalyzer.TryParseRva(values.GetValueOrDefault("--rva"), out _) &&
+            !hasLength && !hasHint && NumberInRange("--count", 256)) return;
+        if (mode == "slice" && hasRva && PeStaticAnalyzer.TryParseRva(values.GetValueOrDefault("--rva"), out _) &&
+            !hasCount && NumberInRange("--length", 16384)) return;
+        throw new ArgumentException("pe 需要合法的 info、disasm 或 slice 参数组合及 RVA 范围。");
     }
 
     private static readonly Dictionary<string, string[]> ProbeFields = new(StringComparer.Ordinal)

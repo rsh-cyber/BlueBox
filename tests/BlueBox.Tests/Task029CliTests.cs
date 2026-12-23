@@ -22,6 +22,7 @@ internal static class Task029CliTests
         {
             var run = Invoke("capabilities", "--quiet");
             Expect(run, 0, "capabilities");
+            Require(!run.Json.TryGetProperty("guide", out _), "Clean success emitted guidance.");
             Require(run.Stderr.Length == 0 && run.Data.GetProperty("inferenceMode").GetString() == "rules", "Expected the rules-only runtime.");
             Require(run.Data.GetProperty("embedding").GetProperty("kind").GetString() == "embedding" &&
                 run.Data.GetProperty("embedding").GetProperty("filesPresent").GetBoolean() &&
@@ -72,6 +73,198 @@ internal static class Task029CliTests
             Require(!Regex.IsMatch(Encoding.UTF8.GetString(run.Stdout), "(?i)(?:controlTable|keyBytes|tableBytes|seedBytes|[a-z0-9+/]{2000,})") &&
                 run.Data.GetProperty("stats").GetProperty("profiles").GetProperty("builtIn").GetInt32() > 0, "Private payload metadata was exposed or public totals are missing.");
         });
+        test("TASK-122 CLI failure envelope links to a registered guide without changing the exit code", () =>
+        {
+            var run = Invoke("inspect", Input("missing-file"), "--quiet");
+            Expect(run, 1, "inspect");
+            Require(run.Json.GetProperty("guide").GetString() == AgentGuideCatalog.FailureAttributionUri &&
+                !run.Json.GetProperty("ok").GetBoolean(), "Missing hard failure guidance.");
+        });
+        test("TASK-123 single-source format capability matrix agrees 1:1 across db query and capabilities", () =>
+        {
+            var all = Invoke("db", "query", "--stats", "--quiet");
+            Expect(all, 0, "db query");
+            var capsSummary = Invoke("capabilities", "--summary", "--quiet");
+            Expect(capsSummary, 0, "capabilities");
+            var formats = all.Data.GetProperty("formats").EnumerateArray().ToArray();
+            var stats = all.Data.GetProperty("stats");
+            var globalMatrix = stats.GetProperty("formatMatrix");
+            var matchedMatrix = stats.GetProperty("matchedMatrix");
+            var summaryMatrix = capsSummary.Data.GetProperty("formatMatrix");
+            Require(JsonElement.DeepEquals(globalMatrix, summaryMatrix),
+                "Unfiltered db query formatMatrix drifted from capabilities --summary.");
+            Require(matchedMatrix.GetProperty("scope").GetString() == "matched" &&
+                globalMatrix.GetProperty("scope").GetString() == "all",
+                "formatMatrix and matchedMatrix scopes must be distinct.");
+            foreach (string field in new[] { "readOnly", "repackSupported", "singleSourceOfTruth", "totalFormats",
+                "byCapability", "byRecognition", "byEncryption", "byVerification", "extensionIsNotProof" })
+                Require(JsonElement.DeepEquals(globalMatrix.GetProperty(field), matchedMatrix.GetProperty(field)),
+                    "Unfiltered matchedMatrix drifted from formatMatrix on field: " + field);
+            Require(globalMatrix.GetProperty("readOnly").GetBoolean() &&
+                !globalMatrix.GetProperty("repackSupported").GetBoolean() &&
+                globalMatrix.GetProperty("singleSourceOfTruth").GetBoolean() &&
+                globalMatrix.GetProperty("totalFormats").GetInt32() == formats.Length,
+                "Format capability matrix policy flags or totals are wrong.");
+
+            int extract = 0, decode = 0, convert = 0, parseText = 0, restoreScript = 0, inspectOnly = 0;
+            int sigCount = 0, extCount = 0;
+            var encCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var verCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var row in formats)
+            {
+                var c = row.GetProperty("capabilities");
+                var ops = row.GetProperty("operations").EnumerateArray().Select(x => x.GetString()!).ToHashSet(StringComparer.Ordinal);
+                bool hasDecodeFormat = row.GetProperty("decodeFormat").ValueKind == JsonValueKind.String;
+                bool hasSig = row.GetProperty("signatures").GetArrayLength() > 0;
+                bool ex = c.GetProperty("extract").GetBoolean();
+                bool de = c.GetProperty("decode").GetBoolean();
+                bool co = c.GetProperty("convert").GetBoolean();
+                bool pt = c.GetProperty("parseText").GetBoolean();
+                bool rs = c.GetProperty("restoreScript").GetBoolean();
+                bool io = c.GetProperty("inspectOnly").GetBoolean();
+                Require(c.GetProperty("readOnly").GetBoolean() && !c.GetProperty("repack").GetBoolean(),
+                    "Every format must be strictly read-only with repack=false.");
+                Require(ex == ops.Contains("extract") && de == (hasDecodeFormat || ops.Contains("decode")) &&
+                    co == ops.Contains("convert") && pt == ops.Contains("parse-text") &&
+                    rs == ops.Contains("restore-script") && io == !(ex || de || co || pt || rs),
+                    "Capability booleans drifted from operations/decodeFormat: " + row.GetProperty("id").GetString());
+                string rec = c.GetProperty("recognition").GetString()!;
+                Require(rec == (hasSig ? "signature" : "extension-or-structure"), "Recognition classification mismatch.");
+                Require(!row.TryGetProperty("isBuiltinPrimary", out _) && !row.TryGetProperty("catalogOwner", out _) &&
+                    !row.TryGetProperty("catalogTag", out _), "Internal metadata leaked into public JSON.");
+                if (ex) extract++; if (de) decode++; if (co) convert++; if (pt) parseText++; if (rs) restoreScript++; if (io) inspectOnly++;
+                if (hasSig) sigCount++; else extCount++;
+                string enc = c.GetProperty("encryption").GetString()!;
+                string ver = c.GetProperty("verification").GetString()!;
+                encCounts[enc] = encCounts.GetValueOrDefault(enc) + 1;
+                verCounts[ver] = verCounts.GetValueOrDefault(ver) + 1;
+            }
+            var byCap = globalMatrix.GetProperty("byCapability");
+            Require(byCap.GetProperty("extract").GetInt32() == extract && byCap.GetProperty("decode").GetInt32() == decode &&
+                byCap.GetProperty("convert").GetInt32() == convert && byCap.GetProperty("parseText").GetInt32() == parseText &&
+                byCap.GetProperty("restoreScript").GetInt32() == restoreScript && byCap.GetProperty("inspectOnly").GetInt32() == inspectOnly,
+                "byCapability summary drifted from per-format capabilities.");
+            var byRec = globalMatrix.GetProperty("byRecognition");
+            Require(byRec.GetProperty("signature").GetInt32() == sigCount &&
+                byRec.GetProperty("extensionOrStructure").GetInt32() == extCount && sigCount + extCount == formats.Length,
+                "byRecognition partition mismatch.");
+            var byEnc = globalMatrix.GetProperty("byEncryption");
+            Require(byEnc.EnumerateObject().Count() == 5 &&
+                encCounts.Values.Sum() == formats.Length &&
+                byEnc.EnumerateObject().Sum(p => p.Value.GetInt32()) == formats.Length &&
+                encCounts.All(kv => byEnc.GetProperty(kv.Key).GetInt32() == kv.Value),
+                "byEncryption must be a 5-way mutually exclusive partition of all formats.");
+            var byVer = globalMatrix.GetProperty("byVerification");
+            Require(byVer.EnumerateObject().Count() == 4 &&
+                verCounts.Values.Sum() == formats.Length &&
+                byVer.EnumerateObject().Sum(p => p.Value.GetInt32()) == formats.Length &&
+                verCounts.All(kv => byVer.GetProperty(kv.Key).GetInt32() == kv.Value) &&
+                byVer.GetProperty("builtin-core").GetInt32() >= 90 &&
+                byVer.GetProperty("registered-only").GetInt32() > 0,
+                "byVerification partition mismatch.");
+            var withCatalog = Invoke("db", "query", "--portable-root", AppContext.BaseDirectory, "--stats", "--quiet");
+            Expect(withCatalog, 0, "db query");
+            var withCatalogVer = withCatalog.Data.GetProperty("stats").GetProperty("formatMatrix").GetProperty("byVerification");
+            Require(withCatalogVer.EnumerateObject().Sum(p => p.Value.GetInt32()) == formats.Length &&
+                withCatalogVer.GetProperty("builtin-core").GetInt32() >= 90 &&
+                withCatalogVer.GetProperty("verified-partial").GetInt32() > 1000 &&
+                withCatalogVer.GetProperty("unverified-catalog").GetInt32() >= 0 &&
+                withCatalogVer.GetProperty("registered-only").GetInt32() > 0,
+                "Packaged catalog verification matrix did not classify builtin-core/verified-partial/registered-only.");
+            var xp3 = formats.Single(r => r.GetProperty("id").GetString() == "xp3").GetProperty("capabilities");
+            Require(xp3.GetProperty("encryption").GetString() == "profile-or-sandbox" &&
+                xp3.GetProperty("verification").GetString() == "builtin-core", "XP3 capability classification mismatch.");
+            var kif = formats.Single(r => r.GetProperty("id").GetString() == "kif").GetProperty("capabilities");
+            Require(kif.GetProperty("encryption").GetString() == "native-keyed-scheme", "KIF keyed scheme mismatch.");
+            var pswj = formats.Single(r => r.GetProperty("id").GetString() == "pswj").GetProperty("capabilities");
+            Require(pswj.GetProperty("encryption").GetString() == "protected-no-native-read" &&
+                pswj.GetProperty("inspectOnly").GetBoolean(), "Protected format classification mismatch.");
+        });
+        test("TASK-123 db query filters by kind and capability with case-insensitive CLI and matchedMatrix", () =>
+        {
+            var scripts = Invoke("db", "query", "--kind", "SCRIPT", "--capability", "PARSE-TEXT", "--stats", "--quiet");
+            Expect(scripts, 0, "db query");
+            var rows = scripts.Data.GetProperty("formats").EnumerateArray().ToArray();
+            var stats = scripts.Data.GetProperty("stats");
+            Require(rows.Length > 0 && rows.All(r => r.GetProperty("kind").GetString() == "script" &&
+                r.GetProperty("capabilities").GetProperty("parseText").GetBoolean()) &&
+                scripts.Data.GetProperty("filters").GetProperty("kind").GetString() == "script" &&
+                scripts.Data.GetProperty("filters").GetProperty("capability").GetString() == "parse-text" &&
+                stats.GetProperty("matchedMatrix").GetProperty("scope").GetString() == "matched" &&
+                stats.GetProperty("matchedMatrix").GetProperty("totalFormats").GetInt32() == rows.Length &&
+                stats.GetProperty("formatMatrix").GetProperty("totalFormats").GetInt32() > rows.Length,
+                "Filtered db query kind/capability or matchedMatrix mismatch.");
+            var quietFilter = Invoke("db", "query", "--kind", "protected", "--quiet");
+            Expect(quietFilter, 0, "db query");
+            Require(quietFilter.Data.GetProperty("stats").ValueKind == JsonValueKind.Null &&
+                quietFilter.Data.GetProperty("formats").GetArrayLength() >= 5,
+                "Filtered query without --stats must omit stats.");
+            Expect(Invoke("db", "query", "--kind", "bogus", "--quiet"), 1, "db query");
+            Expect(Invoke("db", "query", "--capability", "repack", "--quiet"), 1, "db query");
+        });
+        test("TASK-123 catalog root-array parser handles empty/duplicate tags, corrupt JSON, multi-root isolation and trim_livemaker guard", () =>
+        {
+            string synthetic = """
+            [
+              {"assembly":"ArcFormats.dll","fullName":"GameRes.Formats.Musica.PakOpener","tag":"","support":"partial"},
+              {"assembly":"ArcFormats.dll","fullName":"GameRes.Formats.Alpha.TestOpener","tag":"DUP","support":"partial"},
+              {"assembly":"ArcExtra.dll","fullName":"GameRes.Formats.Beta.TestOpener","tag":"dup","support":"unverified"},
+              {"assembly":"ArcLegacy.dll","fullName":"GameRes.Formats.Kaguya.Pl00Opener","tag":"PL00","support":"partial"},
+              {"assembly":"ArcFormats.dll","fullName":"GameRes.Formats.Solo.OnlyOpener","tag":"UNIQ","support":"unverified"}
+            ]
+            """;
+            var parsed = AgentFormatDb.ParseVerificationCatalog(Encoding.UTF8.GetBytes(synthetic));
+            Require(parsed.TryOwner("ArcFormats|GameRes.Formats.Musica.PakOpener", out var v1) && v1 == "verified-partial" &&
+                parsed.TryOwnerAndTag("ArcFormats|GameRes.Formats.Alpha.TestOpener", "DUP", out var v2) && v2 == "verified-partial" &&
+                parsed.TryOwnerAndTag("ArcExtra|GameRes.Formats.Beta.TestOpener", "DUP", out var v3) && v3 == "unverified-catalog" &&
+                !parsed.TryUniqueTag("DUP", out _) &&
+                parsed.TryOwner("arclegacy|gameres.formats.kaguya.pl00opener", out var v4) && v4 == "verified-partial" &&
+                parsed.TryUniqueTag("uniq", out var v5) && v5 == "unverified-catalog",
+                "Root-array catalog conflict/case handling failed.");
+            var notArray = AgentFormatDb.ParseVerificationCatalog(Encoding.UTF8.GetBytes("""{"formats":[]}"""));
+            var emptyBuf = AgentFormatDb.ParseVerificationCatalog(ReadOnlyMemory<byte>.Empty);
+            var truncated = AgentFormatDb.ParseVerificationCatalog(Encoding.UTF8.GetBytes("[{\"tag\":"));
+            Require(!notArray.TryUniqueTag("UNIQ", out _) && !emptyBuf.TryUniqueTag("UNIQ", out _) &&
+                !truncated.TryUniqueTag("UNIQ", out _), "Malformed or non-array catalogs must degrade cleanly to empty index.");
+
+            string goodRoot = Directory.CreateDirectory(Input("cat-good")).FullName;
+            string badRoot = Directory.CreateDirectory(Input("cat-bad")).FullName;
+            string missingRoot = Directory.CreateDirectory(Input("cat-missing")).FullName;
+            string goodFile = Path.Combine(goodRoot, "格式兼容清单.json");
+            const string entryUnverified = """[{"assembly":"ArcExtra.dll","fullName":"GameRes.Formats.CatSystem.IrisPckOpener","tag":"DAT/IRIS","support":"unverified"}]""";
+            const string entryPartialSameLen = """[{"assembly":"ArcExtra.dll","fullName":"GameRes.Formats.CatSystem.IrisPckOpener","tag":"DAT/IRIS","support":"partial"   }]""";
+            Require(entryUnverified.Length == entryPartialSameLen.Length, "Same-length fixture lengths must match.");
+            File.WriteAllText(goodFile, entryUnverified, new UTF8Encoding(false));
+            DateTime fixedTime = new(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(goodFile, fixedTime);
+            File.WriteAllText(Path.Combine(badRoot, "格式兼容清单.json"), "{corrupt-json", new UTF8Encoding(false));
+            string QueryIris(string pRoot) => JsonSerializer.SerializeToElement(
+                new AgentCommands(pRoot).Query(null, ".dat", null, false, "archive", null).Data, DataJson.LineOptions)
+                .GetProperty("formats").EnumerateArray().Single(r => r.GetProperty("id").GetString() == "dat/iris")
+                .GetProperty("capabilities").GetProperty("verification").GetString()!;
+            string goodIris = QueryIris(goodRoot);
+            string badIris = QueryIris(badRoot);
+            string fallbackIris = QueryIris(missingRoot);
+            File.WriteAllText(goodFile, entryPartialSameLen, new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(goodFile, fixedTime);
+            string replacedSameStatIris = QueryIris(goodRoot);
+            Require(goodIris == "unverified-catalog" && badIris == "registered-only" &&
+                fallbackIris == "verified-partial" && replacedSameStatIris == "verified-partial",
+                "Multi-root fallback, corrupt degradation, or same-length/same-mtime cache invalidation failed.");
+
+            for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+            {
+                if (!File.Exists(Path.Combine(dir.FullName, "BlueBox.slnx"))) continue;
+                string matrixSource = File.ReadAllText(Path.Combine(dir.FullName, "src", "BlueBox.Core", "AgentFormatDb.Matrix.cs"));
+                string formatDbSource = File.ReadAllText(Path.Combine(dir.FullName, "src", "BlueBox.Core", "AgentFormatDb.cs"));
+                Require(!Regex.IsMatch(matrixSource, @"livemaker|DAT/vf|\bVFF|GAL/X|GaleX(?:200|Frame)|""Gale10|\.gal""|\.lsb""|VffOpener", RegexOptions.IgnoreCase),
+                    "AgentFormatDb.Matrix.cs introduced a trim_livemaker forbidden token.");
+                Require(Regex.Matches(formatDbSource, Regex.Escape("\"DAT/vf\" => \"vff\"")).Count == 1 &&
+                    Regex.Matches(formatDbSource, Regex.Escape("\"gal/x\" => \"GAL/X200\", ")).Count == 1,
+                    "AgentFormatDb.cs broke trim_livemaker literal anchors.");
+                break;
+            }
+        });
         test("TASK-029 CLI rules export agrees with the installed skill category contract", () =>
         {
             var run = Invoke("rules", "export", "--quiet");
@@ -91,7 +284,7 @@ internal static class Task029CliTests
             string markdown = File.ReadAllText(Path.Combine(directory, "SKILL.md"));
             Require(Regex.IsMatch(markdown, @"\A---\r?\nname: bluebox\r?\ndescription: .+") &&
                 Regex.IsMatch(markdown, @"(?m)^---\r?$"), "Missing skill frontmatter.");
-            string[] paths = ["references/project_schema.md", "references/organize_rules.md", "examples/workflows.md"];
+            string[] paths = [.. AgentGuideCatalog.AllReferenceUris.Select(uri => uri["bluebox://skill/".Length..]), "examples/workflows.md"];
             foreach (string path in paths)
                 Require(markdown.Contains("(" + path + ")", StringComparison.Ordinal) && File.Exists(SafeFiles.Child(directory, path)),
                     "Skill reference is invalid: " + path);

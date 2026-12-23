@@ -1,0 +1,38 @@
+BlueBox.CoEmu.exe is an independent optional process licensed GPL-2.0-only.
+It is statically linked with Unicorn Engine 2.1.4 (x86 guest, x64 host).
+Unicorn 2.1.4 source archive SHA-256:
+EA8863F095A0136388694E5A6063AFD9BB7650E30243DD6251AF59C5CE5601F4
+
+The upstream Unicorn, QEMU/TCG, and GLib license and attribution texts
+accompany the executable in licenses/:
+  - LICENSE                (GNU GPL version 2, identical to COPYING)
+  - COPYING                (Unicorn / QEMU GNU GPL version 2)
+  - COPYING.LGPL2          (GNU LGPL version 2.1)
+  - COPYING.LIB            (QEMU qemu/COPYING.LIB GNU LGPL version 2)
+  - COPYING_GLIB           (GLib GNU LGPL version 2.1)
+  - QEMU-LICENSE           (QEMU qemu/LICENSE covering QEMU/TCG GPLv2 + BSD/MIT components)
+  - AUTHORS.TXT            (Unicorn authors)
+  - CREDITS.TXT            (Unicorn & upstream credits)
+  - THIRD_PARTY_NOTICES.txt (this notice)
+Their original copyright and license notices apply. Per-file BSD/MIT/GPL/LGPL
+copyright headers are preserved verbatim in the corresponding Unicorn/QEMU/GLib
+source tree (including qemu/ and glib_compat/).
+
+Reproducible offline build (VS 2022, Windows SDK, Unicorn 2.1.4):
+  powershell -ExecutionPolicy Bypass -File scripts/Build-CoEmu.ps1 -IncludeFixtures
+The script builds or links the static x86-only /MT Release Unicorn library and
+records exact binary, library, and source SHA-256 receipts in source.json.
+
+GPLv2 section 3 written source offer:
+Distributor: BlueBox (蓝匣) Open-Source Project (release package distributor).
+Corresponding Source: Complete machine-readable source under GPLv2, including
+src/BlueBox.CoEmu/, scripts/Build-CoEmu.ps1, and the exact Unicorn 2.1.4 source
+archive (SHA-256 EA8863F095A0136388694E5A6063AFD9BB7650E30243DD6251AF59C5CE5601F4,
+including full qemu/ and glib_compat/ trees) and build scripts.
+Offer validity: At least three (3) years from the date of binary distribution,
+fulfilled at a charge no greater than the physical cost of source distribution,
+or downloadable alongside the corresponding release tag / source archive from
+the BlueBox project repository. Any third party redistributing BlueBox.CoEmu.exe
+must preserve this notice and all files under licenses/ and either bundle the
+complete corresponding source or honor this GPLv2 section 3 written offer.
+This local development build does not itself publish or distribute the binary.

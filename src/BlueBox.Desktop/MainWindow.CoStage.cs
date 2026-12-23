@@ -22,6 +22,14 @@ public partial class MainWindow
 
     private async Task ShowStageUsageAsync(CoTaskPolicy task)
     {
+        bool isTrace = IsTraceGranted(task.Snapshot());
+        void TraceCleaned(string message)
+        {
+            CoStageUsage.Text = message;
+            CoRecoverCurrent.Visibility = Visibility.Collapsed;
+            CoStageClear.Visibility = Visibility.Visible;
+            CoStageClear.IsEnabled = false;
+        }
         CoStagePanel.Visibility = Visibility.Visible;
         _stagePreview = null;
         CoStageClear.IsEnabled = false;
@@ -31,6 +39,11 @@ public partial class MainWindow
         {
             var preview = await Task.Run(() => CoStageStorage.Measure(_stateRoot, task, ProtectedCoPaths()));
             if (_previewTask != task) return;
+            if (isTrace && (!preview.Exists || (preview.Files == 0 && preview.Info?.Protected != true && preview.Info?.Published != true)))
+            {
+                TraceCleaned("只读探测临时环境已自动清理。");
+                return;
+            }
             _stagePreview = preview;
             string size = $"{preview.Files:N0} 个文件 · {StageSize(preview.Bytes)}";
             // The preview is logical size. Only the final link check during removal can estimate freed bytes.
@@ -48,7 +61,9 @@ public partial class MainWindow
         }
         catch (Exception e) when (CoStageStorage.Expected(e))
         {
-            if (_previewTask == task) CoStageUsage.Text = "无法确认临时缓存是否安全，已停用清理。";
+            if (_previewTask != task) return;
+            if (isTrace && BlindRoundPaths.Current != null) TraceCleaned("只读探测临时环境由沙箱自动回收。");
+            else CoStageUsage.Text = "无法确认临时缓存是否安全，已停用清理。";
         }
     }
 

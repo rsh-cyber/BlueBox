@@ -25,13 +25,15 @@ public partial class MainWindow
     private void InitializeAppUpdateUi()
     {
         string version = AppUpdateService.CurrentVersion;
-        string channel = version.Contains('-') ? "预发布" : "正式版";
+        bool isSnapshot = version.Contains("-snapshot", StringComparison.OrdinalIgnoreCase);
+        string channel = isSnapshot ? "快照版" : version.Contains('-') ? "预发布" : "正式版";
         Title = $"蓝匣 · Gal 资源工坊  |  {version}";
         SidebarVersionText.Text = $"{version}  /  {channel}";
         FooterVersionText.Text = $"BLUEBOX / {version}";
-        UpdateCurrentVersionText.Text = $"当前版本 {version}";
+        UpdateCurrentVersionText.Text = isSnapshot ? $"当前版本 {version}（快照版 · 实验性构建，可能不稳定）" : $"当前版本 {version}";
         UpdateAutoCheckBox.IsChecked = _settings.AutoCheckUpdates;
         UpdateDomesticMirrorBox.IsChecked = _settings.PreferDomesticUpdateMirror;
+        UpdateAllowPrereleaseBox.IsChecked = _settings.AllowPrereleaseUpdates;
         UpdateMirrorPrefixBox.Text = _settings.UpdateMirrorPrefix;
         ValidateAppUpdateMirror();
         RefreshAppUpdateControls();
@@ -41,6 +43,12 @@ public partial class MainWindow
     {
         if (_renderMode || _closeRequested || _appUpdateStartupStarted) return;
         _appUpdateStartupStarted = true;
+
+        if (BlindRoundPaths.Current == null && Directory.Exists(_appUpdateRoot))
+        {
+            try { PluginInstaller.RecoverPendingTransaction(_appUpdateRoot); }
+            catch (Exception error) when (IsAppUpdateError(error)) { }
+        }
 
         try
         {
@@ -86,7 +94,8 @@ public partial class MainWindow
         try
         {
             var saved = _settingsStore.UpdateAppUpdatePreferences(UpdateAutoCheckBox.IsChecked == true,
-                UpdateDomesticMirrorBox.IsChecked == true, UpdateMirrorPrefixBox.Text);
+                UpdateDomesticMirrorBox.IsChecked == true, UpdateMirrorPrefixBox.Text,
+                allowPrereleaseUpdates: UpdateAllowPrereleaseBox.IsChecked == true);
             CopyAppUpdatePreferences(saved);
             UpdateMirrorPrefixBox.Text = saved.UpdateMirrorPrefix;
             UpdateStatusText.Text = "已保存更新设置。";
@@ -98,6 +107,7 @@ public partial class MainWindow
     {
         _settings.AutoCheckUpdates = snapshot.AutoCheckUpdates;
         _settings.PreferDomesticUpdateMirror = snapshot.PreferDomesticUpdateMirror;
+        _settings.AllowPrereleaseUpdates = snapshot.AllowPrereleaseUpdates;
         _settings.UpdateMirrorPrefix = snapshot.UpdateMirrorPrefix;
         _settings.SkippedUpdateVersion = snapshot.SkippedUpdateVersion;
         _settings.LastAnnouncedUpdateDate = snapshot.LastAnnouncedUpdateDate;
@@ -121,7 +131,7 @@ public partial class MainWindow
         {
             using var service = CreateAppUpdateService();
             var result = await service.CheckForUpdatesAsync(_settings.PreferDomesticUpdateMirror, _settings.UpdateMirrorPrefix,
-                cancellationToken: token);
+                allowPrerelease: _settings.AllowPrereleaseUpdates, cancellationToken: token);
             token.ThrowIfCancellationRequested();
             UpdateStatusText.Text = result.Message;
             if (result is not { Status: AppUpdateCheckStatus.UpdateAvailable, Manifest: { } manifest, SelectedPackage: not null }) return;

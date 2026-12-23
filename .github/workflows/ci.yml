@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Core Tests (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore & Build Release (TreatWarningsAsErrors)
+        shell: pwsh
+        run: |
+          dotnet build BlueBox.slnx -c Release -p:TreatWarningsAsErrors=true
+
+      - name: Run core & plugin regression suites
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testDll = 'tests/BlueBox.Tests/bin/Release/net10.0-windows/BlueBox.Tests.dll'
+          $tmpRoot = Join-Path $env:RUNNER_TEMP 'bluebox-ci-tests'
+          New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
+          $suites = @(
+            '--check-plugins',
+            '--check-bgi',
+            '--check-c2-pe',
+            '--check-task130',
+            '--check-skill',
+            '--check-task046',
+            '--check-task044'
+          )
+          foreach ($flag in $suites) {
+            Write-Host "=== Running $flag ==="
+            $sub = Join-Path $tmpRoot ($flag.TrimStart('-'))
+            New-Item -ItemType Directory -Path $sub -Force | Out-Null
+            dotnet $testDll $flag $sub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Smoke check CLI capabilities
+        shell: pwsh
+        run: |
+          dotnet run --project src/BlueBox.Cli/BlueBox.Cli.csproj -c Release --no-build -- capabilities --summary

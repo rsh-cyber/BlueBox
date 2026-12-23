@@ -180,13 +180,14 @@ public sealed class UserSettingsStore
 
     public UserSettings UpdateAppUpdatePreferences(bool? autoCheckUpdates = null, bool? preferDomesticUpdateMirror = null,
         string? updateMirrorPrefix = null, string? skippedUpdateVersion = null, string? lastAnnouncedUpdateVersion = null,
-        string? lastAnnouncedUpdateDate = null)
+        string? lastAnnouncedUpdateDate = null, bool? allowPrereleaseUpdates = null)
     {
         string? prefix = updateMirrorPrefix is null ? null : AppUpdateService.NormalizeMirrorPrefix(updateMirrorPrefix);
         return Access(settings =>
         {
             settings.AutoCheckUpdates = autoCheckUpdates ?? settings.AutoCheckUpdates;
             settings.PreferDomesticUpdateMirror = preferDomesticUpdateMirror ?? settings.PreferDomesticUpdateMirror;
+            settings.AllowPrereleaseUpdates = allowPrereleaseUpdates ?? settings.AllowPrereleaseUpdates;
             settings.UpdateMirrorPrefix = prefix ?? settings.UpdateMirrorPrefix;
             settings.SkippedUpdateVersion = skippedUpdateVersion ?? settings.SkippedUpdateVersion;
             settings.LastAnnouncedUpdateVersion = lastAnnouncedUpdateVersion ?? settings.LastAnnouncedUpdateVersion;
@@ -240,6 +241,45 @@ public sealed class UserSettingsStore
             if (includeUnknownEngines) settings.TelemetryCollectUnknownEngines = true;
             return true;
         }).Settings;
+
+    public UserSettings UpdatePluginPreference(
+        string pluginId,
+        bool enabled,
+        string? acceptedRiskVersion = null,
+        PluginDiagnostic? lastDiagnostic = null,
+        bool clearDiagnostic = false)
+    {
+        if (!PluginMetadataValidator.IsValidPluginId(pluginId))
+            throw new ArgumentException("无效的插件 ID。", nameof(pluginId));
+        if (acceptedRiskVersion is not null && !AppSemanticVersion.TryParse(acceptedRiskVersion, out _))
+            throw new ArgumentException("无效的风险确认版本号。", nameof(acceptedRiskVersion));
+        return Access(settings =>
+        {
+            settings.Plugins ??= new Dictionary<string, PluginPreference>(StringComparer.Ordinal);
+            if (!settings.Plugins.TryGetValue(pluginId, out var pref) || pref is null)
+                pref = new PluginPreference();
+            pref.Enabled = enabled;
+            if (acceptedRiskVersion is not null &&
+                !string.Equals(pref.AcceptedRiskVersion, acceptedRiskVersion, StringComparison.Ordinal))
+            {
+                pref.AcceptedRiskVersion = acceptedRiskVersion;
+                pref.AcceptedRiskUtc = DateTime.UtcNow;
+            }
+            if (clearDiagnostic)
+                pref.LastDiagnostic = null;
+            else if (lastDiagnostic is not null)
+                pref.LastDiagnostic = lastDiagnostic;
+            settings.Plugins[pluginId] = pref;
+            return true;
+        }).Settings;
+    }
+
+    public UserSettings RemovePluginPreference(string pluginId)
+    {
+        if (!PluginMetadataValidator.IsValidPluginId(pluginId))
+            return Read();
+        return Access(settings => settings.Plugins?.Remove(pluginId) == true).Settings;
+    }
 
     private (UserSettings Settings, bool Exists) Access(Func<UserSettings, bool>? update = null)
     {
@@ -311,6 +351,16 @@ public sealed class UserSettingsStore
                 settings.AllowCoWorkerAppContainerProfile = false;
                 settings.CoWorkerProfileReceipt = null;
             }
+            if (settings.Plugins is { Count: > 0 } loadedPlugins)
+            {
+                var cleaned = new Dictionary<string, PluginPreference>(StringComparer.Ordinal);
+                foreach (var (key, value) in loadedPlugins)
+                {
+                    if (PluginMetadataValidator.IsValidPluginId(key) && value is not null)
+                        cleaned[key] = value;
+                }
+                settings.Plugins = cleaned;
+            }
             return (settings, true);
         }
         catch (JsonException error)
@@ -337,6 +387,7 @@ public sealed class UserSettings
     internal string? CoWorkerProfileReceipt { get; set; }
     public bool AutoCheckUpdates { get; set; }
     public bool PreferDomesticUpdateMirror { get; set; } = true;
+    public bool AllowPrereleaseUpdates { get; set; }
     public string UpdateMirrorPrefix { get; set; } = "";
     public string SkippedUpdateVersion { get; set; } = "";
     public string LastAnnouncedUpdateVersion { get; set; } = "";
@@ -348,6 +399,8 @@ public sealed class UserSettings
     public bool TelemetryPromptDismissed { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TelemetryDesktopConsentInitialized { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, PluginPreference>? Plugins { get; set; }
     public List<RecentProject> Recent { get; set; } = [];
     [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 

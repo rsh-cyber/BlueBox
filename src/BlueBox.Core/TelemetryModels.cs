@@ -39,7 +39,9 @@ public sealed record RecipePreflightIssue(string Field, string Rule, string Stag
     {
         "signature-content" => "指纹含无法确认为公开格式标识的文本或受限制的样本内容。",
         "single-token" => "伴随提示必须是单段标识。",
-        "private-value" => "字段中含有本地路径、凭据或其他私密内容。",
+        "private-value" => Field is "declarativeSpec.directoryTransforms" or "declarativeSpec.payloadTransforms"
+            ? "含 256 字节专用密钥表（S-Box）或私密内容，仅限本地使用，不纳入社区遥测上报。"
+            : "字段中含有本地路径、凭据或其他私密内容。",
         "text-safety" => "说明含本地路径、脚本代码块或受限控制字符。",
         "hex-format" => "十六进制字段长度或字符格式无效。",
         _ => "字段与公开投稿格式不符。"

@@ -8,6 +8,28 @@ internal static class UpdateInstallPathPolicy
     private const string WorkerDirectory = "tools/co-worker";
     private const string WorkerBinary = WorkerDirectory + "/BlueBox.CoWorker.x86.exe";
     private const string WorkerReceipt = WorkerDirectory + "/source.json";
+    private const string TraceDirectory = "tools/co-trace";
+    private const string TraceBinaryX86 = TraceDirectory + "/BlueBox.CoTrace.x86.exe";
+    private const string TraceBinaryX64 = TraceDirectory + "/BlueBox.CoTrace.x64.exe";
+    private const string TraceReceipt = TraceDirectory + "/source.json";
+    internal const string PluginsDirectory = "tools/plugins";
+    private const string EmuDirectory = "tools/co-emu";
+    private const string EmuLicensesDirectory = EmuDirectory + "/licenses";
+    internal static readonly string[] CoEmuFiles =
+    [
+        EmuDirectory + "/BlueBox.CoEmu.exe",
+        EmuDirectory + "/source.json",
+        EmuLicensesDirectory + "/AUTHORS.TXT",
+        EmuLicensesDirectory + "/COPYING",
+        EmuLicensesDirectory + "/COPYING.LGPL2",
+        EmuLicensesDirectory + "/COPYING.LIB",
+        EmuLicensesDirectory + "/COPYING_GLIB",
+        EmuLicensesDirectory + "/CREDITS.TXT",
+        EmuLicensesDirectory + "/LICENSE",
+        EmuLicensesDirectory + "/QEMU-LICENSE",
+        EmuLicensesDirectory + "/THIRD_PARTY_NOTICES.txt"
+    ];
+    private static readonly HashSet<string> CoEmuFileSet = new(CoEmuFiles, StringComparer.Ordinal);
     private const int MaxPathDepth = 32;
     private static readonly Regex ShortName = new(@"~[0-9]+(?:[.]|\z)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly HashSet<string> RequiredFiles = new(StringComparer.OrdinalIgnoreCase)
@@ -73,6 +95,20 @@ internal static class UpdateInstallPathPolicy
                 throw new InvalidDataException("共解辅助程序目录包含未知文件或路径：" + path);
             return false;
         }
+        if (IsWithin(path, TraceDirectory))
+        {
+            if (directory ? path != TraceDirectory : path is not (TraceBinaryX86 or TraceBinaryX64 or TraceReceipt))
+                throw new InvalidDataException("共解探针目录包含未知文件或路径：" + path);
+            return false;
+        }
+        if (IsWithin(path, EmuDirectory))
+        {
+            if (directory ? path is not (EmuDirectory or EmuLicensesDirectory) : !CoEmuFileSet.Contains(path))
+                throw new InvalidDataException("局部模拟组件目录包含未知文件或路径：" + path);
+            return false;
+        }
+        if (IsWithin(path, PluginsDirectory))
+            throw new InvalidDataException("更新不能包含或修改受永久保护的扩展插件目录：" + path);
         string? tool = IsWithin(path, "models/e5") ? "e5" : IsWithin(path, "tools/llama") ? "llama" :
             IsWithin(path, "tools/ffmpeg") ? "ffmpeg" : null;
 
@@ -91,6 +127,20 @@ internal static class UpdateInstallPathPolicy
     {
         if (paths.Contains(WorkerBinary) != paths.Contains(WorkerReceipt))
             throw new InvalidDataException("共解辅助程序与来源清单必须成对更新或删除。");
+    }
+
+    internal static void ValidateTraceTriplet(IReadOnlySet<string> paths)
+    {
+        int count = new[] { TraceBinaryX86, TraceBinaryX64, TraceReceipt }.Count(paths.Contains);
+        if (count is not (0 or 3))
+            throw new InvalidDataException("共解探针程序与来源清单必须成套更新或删除。");
+    }
+
+    internal static void ValidateEmuSet(IReadOnlySet<string> paths)
+    {
+        int count = CoEmuFiles.Count(paths.Contains);
+        if (count != 0 && count != CoEmuFiles.Length)
+            throw new InvalidDataException("局部模拟组件、来源清单与全部许可文件必须成套更新或删除。");
     }
 
     internal static void ValidateDeletion(string path, IReadOnlyList<string> allowedTools)

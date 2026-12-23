@@ -212,7 +212,10 @@ const submissionPreflightFacts = {
   "submissionPreflight.rule": ["size-limit", "signature-content", "single-token", "private-value", "text-safety", "hex-format", "schema"],
   "submissionPreflight.field": ["magicHex", "companionHints", "name", "engineId", "lineageId", "extensions",
     "algorithmNotes", "summary", "readerRoute", "declarativeSpec", "readerRoute.payloadXorHex",
-    "declarativeSpec.payloadXorHex", "declarativeSpec.directoryXorHex", "magicAnchor", "magicOffset",
+    "declarativeSpec.payloadXorHex", "declarativeSpec.directoryXorHex",
+    "declarativeSpec.specVersion", "declarativeSpec.directoryTransforms", "declarativeSpec.directoryResetPerEntry",
+    "declarativeSpec.payloadTransforms", "declarativeSpec.compressionParameters",
+    "magicAnchor", "magicOffset",
     "executionKind", "recipe", "envelope"],
 };
 const privateIssueShape = /(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])|[＠@][\p{L}\p{N}_]|[：:，,；;（【“‘＝=](?:\.{0,2}|~)[\\/]\S|[\p{L}\p{N}_.-]\\[\p{L}\p{N}_.-]|[\p{L}\p{N}_.-]\/[\p{L}\p{N}_.-]{1,255}(?:\/|\.[a-z0-9]{1,16}(?![a-z0-9]))/iu;

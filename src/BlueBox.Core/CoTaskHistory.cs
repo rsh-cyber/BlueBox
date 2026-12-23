@@ -15,12 +15,12 @@ internal sealed class CoTaskHistory(string stateRoot, string? stage, params stri
     private readonly string[] guards = [stage ?? "", .. protectedRoots];
     private enum Event { Created, Authorization, Checkpoint, Publication, Registration, ProjectOpened, StageCleared }
     private enum Outcome { Success, Failed, Denied, NotRequested, NotReached }
-    private enum Mode { SimulationOnly, StageOnly, CommitReady }
+    private enum Mode { SimulationOnly, StageOnly, CommitReady, TraceOnly }
 
     private sealed record Entry(DateTimeOffset AtUtc, Event Event, Outcome Outcome, string? TaskKey,
         string? ProjectKey = null, Mode? Mode = null, CoWritePolicy? Policy = null, bool? RegisterOnSuccess = null,
         long? BudgetBytes = null, int? BudgetFiles = null, int? MaxAttempts = null,
-        long? FileCount = null, long? ReleasedBytes = null);
+        long? FileCount = null, long? ReleasedBytes = null, int? MaxTraceAttempts = null, int? MaxEmuAttempts = null);
 
     private static readonly JsonSerializerOptions Options = new(DataJson.LineOptions)
     {
@@ -34,12 +34,14 @@ internal sealed class CoTaskHistory(string stateRoot, string? stage, params stri
 
     internal void Created() => Append(new(DateTimeOffset.UtcNow, Event.Created, Outcome.Success, taskKey));
 
-    internal void Authorization(bool approved, bool native, CoWritePolicy policy, bool register, CoTaskBudget budget) =>
+    internal void Authorization(bool approved, bool native, CoWritePolicy policy, bool register, CoTaskBudget budget,
+        bool readOnly = false, int? maxTraceAttempts = null, int? maxEmuAttempts = null) =>
         Append(approved
             ? new(DateTimeOffset.UtcNow, Event.Authorization, Outcome.Success, taskKey,
-                Mode: !native ? Mode.SimulationOnly : policy == CoWritePolicy.StageOnly ? Mode.StageOnly : Mode.CommitReady,
+                Mode: readOnly ? Mode.TraceOnly : !native ? Mode.SimulationOnly : policy == CoWritePolicy.StageOnly ? Mode.StageOnly : Mode.CommitReady,
                 Policy: policy, RegisterOnSuccess: register, BudgetBytes: budget.MaxBytes,
-                BudgetFiles: budget.MaxFiles, MaxAttempts: budget.MaxAttempts)
+                BudgetFiles: budget.MaxFiles, MaxAttempts: budget.MaxAttempts,
+                MaxTraceAttempts: maxTraceAttempts, MaxEmuAttempts: maxEmuAttempts)
             : new(DateTimeOffset.UtcNow, Event.Authorization, Outcome.Denied, taskKey));
 
     internal void Checkpoint(bool saved) => Append(new(DateTimeOffset.UtcNow, Event.Checkpoint,

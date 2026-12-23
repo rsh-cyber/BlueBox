@@ -96,6 +96,58 @@ internal static class BurikoTests
             if(!project.Lines.Select(l=>l.VoiceStatus).SequenceEqual(expected) || project.Lines.Any(l=>l.Speaker!="話者" || l.Original!="台詞") ||
                !project.Lines.Select(l=>l.SourceLine).SequenceEqual(new[]{2,4,6,8}))throw new Exception("按脚本解析文案或配音关联有误");
         });
+
+        test("BGI 单个非剧情脚本指令无效时不连坐其余脚本，并支持无 0x7F 调试标记的发行版脚本", () =>
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(root, "bgi-issue13")).FullName;
+            var project = new ProjectSession { Root = dir, Document = new() { Title = "BGI Issue13", Engine = BurikoArchive.Engine } };
+
+            string WriteBsc(string name, int[] words, List<(int Index, string Text)> refs)
+            {
+                int[] copy = (int[])words.Clone();
+                using var strings = new MemoryStream();
+                foreach (var r in refs)
+                {
+                    copy[r.Index] = copy.Length * 4 + (int)strings.Length;
+                    strings.Write(DataJson.Japanese.GetBytes(r.Text));
+                    strings.WriteByte(0);
+                }
+                string path = Path.Combine(dir, name);
+                using var bw = new BinaryWriter(File.Create(path));
+                bw.Write("BurikoCompiledScriptVer1.00\0"u8);
+                bw.Write(4);
+                foreach (int w in copy) bw.Write(w);
+                bw.Write(strings.ToArray());
+                return path;
+            }
+
+            // 1. Corrupted gallery setup script (opcode 0x999 >= 0x400 -> invalid opcode).
+            string badGallery = WriteBsc("gallery_setup.bsc", [0x999], []);
+            project.Assets.Add(new() { Name = "gallery_setup.bsc", Id = "gallery_setup", Kind = "script", Category = "剧情脚本", RawPath = badGallery, Sha256 = SafeFiles.HashFile(badGallery) });
+
+            // 2. Valid stripped release script (NO 0x7f SourceMarker at all): Voice -> Message, then Voice -> 0x18 barrier -> Message.
+            var w2 = new List<int>();
+            var r2 = new List<(int Index, string Text)>();
+            void Ptr(List<int> w, List<(int, string)> r, string text) { r.Add((w.Count, text)); w.Add(0); }
+            w2.Add(3); Ptr(w2, r2, "vo01"); w2.Add(0x1a5);
+            w2.AddRange([0, 1, 0, 1, 0, 0, 3]); Ptr(w2, r2, "少女"); w2.Add(3); Ptr(w2, r2, "行番号なしの台詞一"); w2.Add(0x140);
+            w2.Add(3); Ptr(w2, r2, "vo01"); w2.Add(0x1a5); w2.Add(0x18);
+            w2.AddRange([0, 1, 0, 1, 0, 0, 3]); Ptr(w2, r2, "少女"); w2.Add(3); Ptr(w2, r2, "ジャンプ後の台詞二"); w2.Add(0x140);
+            string stripped = WriteBsc("chapter01.bsc", w2.ToArray(), r2);
+            project.Assets.Add(new() { Name = "chapter01.bsc", Id = "chapter01", Kind = "script", Category = "剧情脚本", RawPath = stripped, Sha256 = SafeFiles.HashFile(stripped) });
+
+            string wav = Path.Combine(dir, "vo01.wav");
+            File.WriteAllBytes(wav, DemoData.Tone());
+            project.Assets.Add(new() { Name = "vo01.wav", OriginalName = "vo01", Kind = "audio", RawPath = wav, Id = wav, Sha256 = SafeFiles.HashFile(wav) });
+
+            var report = ProjectTextService.Run(project);
+            if (report.ScriptFiles != 2 || report.ParsedScripts != 1 || report.FailedScripts != 1)
+                throw new Exception($"隔离计数有误：scripts={report.ScriptFiles}, parsed={report.ParsedScripts}, failed={report.FailedScripts}");
+            if (!report.Errors.Single().Contains("offset=0x0") || !report.Errors.Single().Contains("opcode=0x999"))
+                throw new Exception("失败脚本错误缺少精确偏移与操作码：" + report.Errors.Single());
+            if (project.Lines.Count != 2 || project.Lines[0].VoiceStatus != "script-filename" || project.Lines[1].VoiceStatus != "no-direct-reference")
+                throw new Exception("无 0x7F 发行版脚本未正确提取文案或语音边界");
+        });
     }
 
     internal static void Pack(string dir,string name,params (string Name,byte[] Bytes)[] files)

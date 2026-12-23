@@ -1,0 +1,47 @@
+<UserControl x:Class="BlueBox.Desktop.PluginMarketplacePanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel>
+            <TextBlock Text="插件市场" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,20"/>
+
+            <Border Style="{StaticResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="可选扩展与 DLC 管理" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,6,0,12"
+                               Text="在这里管理官方扩展与本地导入的插件，非官方插件会标注「第三方」。"/>
+                    <WrapPanel>
+                        <Button x:Name="RefreshCatalogButton" Content="刷新目录" Style="{StaticResource Primary}"
+                                Click="RefreshCatalogClicked" Margin="0,0,10,6" AutomationProperties.Name="刷新插件目录"/>
+                        <Button x:Name="ImportPluginButton" Content="本地导入插件…"
+                                Click="ImportPluginClicked" Margin="0,0,10,6" AutomationProperties.Name="本地导入插件包"/>
+                        <Button x:Name="CancelTransferButton" Content="取消操作" Visibility="Collapsed"
+                                Click="CancelTransferClicked" Margin="0,0,10,6"/>
+                        <Button x:Name="OpenPluginsFolderButton" Content="打开插件目录"
+                                Click="OpenPluginsFolderClicked" Margin="0,0,0,6"/>
+                    </WrapPanel>
+                    <ProgressBar x:Name="PluginProgressBar" Height="8" Margin="0,8,0,0" Visibility="Collapsed" Maximum="100"/>
+                    <TextBlock x:Name="PluginStatusText" Style="{StaticResource MutedText}" TextWrapping="Wrap"
+                               Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"
+                               Text=""/>
+                    <TextBlock x:Name="PluginBlindNotice" Foreground="#935509" TextWrapping="Wrap" Visibility="Collapsed"
+                               Margin="0,6,0,0" Text="当前为盲测模式，已禁用插件市场联网拉取、安装与卸载，以保证测试环境纯净。"/>
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="PluginEmptyCard" Style="{StaticResource Card}" Margin="0,0,0,14">
+                <StackPanel Margin="0,8,0,8">
+                    <TextBlock x:Name="PluginEmptyTitle" Text="暂无插件" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                    <TextBlock x:Name="PluginEmptySubtitle" Style="{StaticResource MutedText}" TextWrapping="Wrap"
+                               TextAlignment="Center" Margin="24,10,24,0" LineHeight="22"
+                               Text="当前还没有可用的扩展插件。你可以点击「刷新目录」查看官方扩展，或使用上方「本地导入插件…」安装本地插件包。"/>
+                    <TextBlock Style="{StaticResource MutedText}" FontSize="12" TextWrapping="Wrap"
+                               TextAlignment="Center" Margin="24,10,24,0"
+                               Text="在线拉取会自动复用「设置 → 软件更新」中的国内加速镜像设置。"/>
+                </StackPanel>
+            </Border>
+
+            <StackPanel x:Name="PluginCardsPanel" Visibility="Collapsed"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

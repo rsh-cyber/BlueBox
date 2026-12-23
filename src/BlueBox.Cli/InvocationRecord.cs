@@ -46,7 +46,9 @@ internal sealed class InvocationRecord
         if (directory == null || command?.Name == "kirikiri inspect") return null;
         string? input = command?.Name is "scan" or "probe" or "inspect" or "extract" or "diagnose" or "ingest" or
             "decode" or "patch" or "rollback" or "voice-align" or "organize" or "project register" or
-            "local-engine dry-run" or "local-engine propose" ? command.Input : null;
+            "local-engine dry-run" or "local-engine verify-oracle" or "local-engine propose" ? command.Input : null;
+        if (command?.Name == "pe")
+            input = PeStaticAnalyzer.ResolveInputPath(command.Input!, command.Get("--source-root"));
         string folder;
         try
         {
@@ -55,7 +57,7 @@ internal sealed class InvocationRecord
             if (declaration != null && AgentEvidence.IsInlineStatement(declaration)) declaration = null;
             folder = AgentEvidence.ValidateReceiptDirectory(directory, [input, command?.Get("--output"),
                 command?.Get("--output-json"), command?.Get("--project"), command?.Get("--manifest"),
-                command?.Get("--source-root"), command?.Get("--patch"), command?.Get("--reference"), command?.Get("--proposal"),
+                command?.Get("--source-root"), command?.Get("--patch"), command?.Get("--reference"), command?.Get("--proposal"), command?.Get("--request"),
                 declaration, RoundControl.ScriptFile, RoundControl.ManifestFile]);
         }
         catch (Exception e) when (RoundControl.ExternalStatement != null &&
@@ -152,9 +154,19 @@ internal sealed class InvocationRecord
                 schemaVersion = 1, receiptId = id, transport, roundId = BlindRoundPaths.Current?.RoundId,
                 began, elapsedMs = elapsed.ElapsedMilliseconds, envelope.AppVersion, runtime.CoreSha256, runtime.EntrySha256,
                 stage, command = envelope.Command, mode = options?.Get("--mode"), recheckOf = recheck,
-                source = options?.Input, sourceId = Read("sourceId"), sourceSha256 = sourceDigest,
+                source = options?.Name == "pe"
+                    ? (Read("relativePath") is { ValueKind: JsonValueKind.String } rel ? rel.GetString() :
+                        Read("fileName") is { ValueKind: JsonValueKind.String } leaf ? leaf.GetString() : null)
+                    : options?.Input,
+                sourceId = Read("sourceId"), sourceSha256 = sourceDigest,
                 sourceHashStatus = sourceDigest is { ValueKind: JsonValueKind.String } ? "reported" : "not-recorded",
-                range = new { anchor = options?.Get("--anchor"), offset = options?.Get("--offset"),
+                range = options?.Name == "pe" ? (object)new
+                {
+                    rva = options.Get("--rva"),
+                    length = options.Get("--mode") == "slice" ? options.Number("--length") ?? 256 : (int?)null,
+                    count = options.Get("--mode") == "disasm" ? options.Number("--count") ?? 80 : (int?)null,
+                    returnedLength = Read("returnedLength"), instructionCount = Read("instructionCount"), endOfSection = Read("endOfSection")
+                } : new { anchor = options?.Get("--anchor"), offset = options?.Get("--offset"),
                     requestedBytes = options?.Get("--total-bytes") ?? options?.Get("--scan-bytes") ?? options?.Get("--length"),
                     scanStart = Read("scanStart"), scannedBytes = Read("scannedBytes"), truncated = Read("truncated") },
                 state, envelope.ExitCode, envelope.Ok, envelope.Error,

@@ -17,7 +17,7 @@
 
 ## 通过 MCP 与桌面端共解
 
-在桌面「AI 共解」页选择「复制 MCP 配置 JSON」，把 `mcpServers.bluebox` 配置合入客户端。`command` 指向和桌面端同一发行目录里的 `bluebox-cli.exe`，`args` 为 `["--mcp"]`。客户端发送 `initialize`，再发送 `notifications/initialized`。`tools/list` 列出 37 个工具，`resources/read` 可读取 7 个只读资源，包括 `bluebox://workspace`。需要简短能力清单时，用 `bluebox_capabilities` 传 `summary: true`。[MCP 接入](../SKILL.md#mcp-接入)
+在桌面「AI 共解」页选择「复制 MCP 配置 JSON」，把 `mcpServers.bluebox` 配置合入客户端。`command` 指向和桌面端同一发行目录里的 `bluebox-cli.exe`，`args` 为 `["--mcp"]`。客户端发送 `initialize`，再发送 `notifications/initialized`。`tools/list` 列出 38 个工具，`resources/read` 可读取 11 个只读资源，包括 `bluebox://workspace`。需要简短能力清单时，用 `bluebox_capabilities` 传 `summary: true`。[MCP 接入](../SKILL.md#mcp-接入)
 
 在游戏目录或暂存目录已获确认后，用第一条响应的 `result.structuredContent.data.outputBase` 组合新项目路径。以下示例假定该字段为 `D:\BlueBox\Projects`，且已在暂存目录准备入库清单。逐行传输时每个 JSON 报文独占一行。
 
@@ -75,6 +75,19 @@
 同一任务的轮询退避跨观察窗口延续，间隔为 2 → 5 → 10 → 20 秒，到顶保持 20 秒。记住上次进度和当前间隔。只有授权状态、步骤阶段、处理数量或写入字节等实际进度发生变化时才重置为 2 秒。新窗口、单独刷新心跳时间戳 `lastProgressAtUtc`或倒计时减少均不重置。进入终态后停止轮询。
 
 `step-cancelled` 或 `execution-failed` 仅影响该步骤。确需重试时核对剩余预算，使用新 `callId`。`out-of-scope` 立即停止越界步骤。`rejected`、`budget-exhausted`、`expired`、`session-denied`、`invalidated` 或任务结束时停止派发并汇报，禁止反复申请、通过终端绕行执行原生代码或借用其他项目、轮次、客户端的权限。`desktop-offline` 或没有 MCP 时仅继续普通只读诊断。已有外部成果仍可按原流程单独验收，勿用模拟回执替代实际文件校验。
+
+### 陌生引擎的只读沙箱探测
+
+仅当 `bluebox_co_status` 返回 `authorized=true`、`effectiveMode="trace-only"`、`canCommit=false`，且 `task.tools` 含 `sandbox-io-trace` 时执行。把 T 替换为当前任务号。下面示例使用桌面批准的默认上限。
+
+```json
+{"jsonrpc":"2.0","id":781,"method":"tools/call","params":{"name":"bluebox_co_invoke","arguments":{"taskId":"T","callId":"observe-01","toolId":"sandbox-io-trace"}}}
+{"jsonrpc":"2.0","id":782,"method":"tools/call","params":{"name":"bluebox_co_result","arguments":{"taskId":"T","callId":"observe-01"}}}
+```
+
+- 只可选填 `traceTimeoutMs`（500–15000 毫秒）和 `traceMaxEvents`（16–8192），均不能高于批准值。不要传路径、`packageId`、`limit`、`scope` 或任何提取参数。每次新探测使用新调用号，默认最多 3 次。遇到 `out-of-scope` 停止，禁止自动扩大权限。
+- 从 `data.step.traceReport` 先看 `stopReason`、`diagnostics`、`missingFiles` 与 `warnings`。超时或事件截断时只报告已观测部分。失败也可按原调用号查诊断。历史压缩时按上例取回完整单步结果。
+- 对照 `archiveReads[].clusters[]`，用 `inspect` 和只读 `probe` 核对首部、尾部、随机读取与映射范围，检查各偏移的 `filePrefixHex`。只依据已验证结构拟定静态读取方案，用 `local-engine dry-run` 复核目录和样本。核对结束后仅用 T 调用 `bluebox_co_finish`，不写项目。没有独立提取授权就停在这里。
 
 ### Hxv4 单成员验真与任务内暂存
 
@@ -197,6 +210,13 @@
 由用户在桌面打开已写项目并决定是否清理本次暂存。区分宿主或外部合成与项目内合成。外部救援结果应保留 `external-unverified` 和来源证据，不冒用 `host-verified`。
 
 查看 `task.hxCommit` 的 `status`、`written`、`projectId`、数量与 `registered`。若为 `registration-pending`，保留已写项目，停止调用提取动作，只重发相同任务的收尾请求。成功后重复收尾不会再次写盘或建快照。补丁还要记录 `snapshotId`，用户需要回滚时核对项目身份后使用 `bluebox_rollback`。临时容器许可未开启时，外部已准备好的成果仍可单独走 `bluebox_ingest` 严格入库，或 `bluebox_patch` 预检、追加和快照回滚，不借用任何被拒绝的原生动作。
+
+## 静态 PE 检查
+
+对用户确认的本地 PE 模块先核对指纹、节表与导入导出，再按同一模块的 RVA 检查局部指令。只读取文件，常规静态检查不加载或执行它。
+
+- CLI：`pe <绝对文件路径> --mode info`；`pe <相对模块路径> --source-root <确认目录> --mode disasm --rva 0x1000 --count 80`。
+- MCP：`bluebox_pe` 传 `path`、`sourceRoot`、`mode="slice"`、`rva="0x1000"`、`length=256`，可选 `structHint=true`。RVA 只能是十进制或 0x 前缀十六进制。检查 rawBytesRead、zeroFilledBytes、endOfSection 及 nextRva（反汇编）。
 
 ## 检查已确认的目录并提取
 

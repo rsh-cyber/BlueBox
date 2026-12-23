@@ -96,6 +96,7 @@ internal static class CoWorkerSandbox
         bool inherit, uint flags, nint environment, string cwd, ref StartupInfoEx startup, out ProcessInfo info);
     [DllImport(Kernel, SetLastError = true)] private static extern uint ResumeThread(SafeFileHandle thread);
     [DllImport(Kernel, SetLastError = true)] private static extern bool TerminateProcess(SafeFileHandle process, uint code);
+    [DllImport(Kernel, SetLastError = true)] private static extern bool TerminateJobObject(SafeFileHandle job, uint code);
     [DllImport(Kernel, SetLastError = true)] private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
     [DllImport(Kernel, SetLastError = true)] private static extern uint WaitForSingleObject(SafeFileHandle process, uint timeout);
     [DllImport("advapi32.dll", SetLastError = true)]
@@ -222,7 +223,12 @@ internal static class CoWorkerSandbox
         internal int Id { get; private set; }
 
         internal void Start(string image, string cwd, SecurityIdentifier sid, long memory,
-            AnonymousPipeServerStream input, AnonymousPipeServerStream output, CancellationToken token)
+            AnonymousPipeServerStream input, AnonymousPipeServerStream output, CancellationToken token) =>
+            Start(image, cwd, sid, memory, input, output, null, token);
+
+        internal void Start(string image, string cwd, SecurityIdentifier sid, long memory,
+            AnonymousPipeServerStream input, AnonymousPipeServerStream output, AnonymousPipeServerStream? error,
+            CancellationToken token)
         {
             Check(!job.IsInvalid, "create-job");
             var limits = new JobLimits
@@ -254,11 +260,13 @@ internal static class CoWorkerSandbox
                 Input = input.ClientSafePipeHandle.DangerousGetHandle(),
                 Output = output.ClientSafePipeHandle.DangerousGetHandle()
             };
-            startup.Error = startup.Output;
-            nint handles = attributes.Allocate(2 * nint.Size);
+            startup.Error = error?.ClientSafePipeHandle.DangerousGetHandle() ?? startup.Output;
+            int handleCount = error == null ? 2 : 3;
+            nint handles = attributes.Allocate(handleCount * nint.Size);
             Marshal.WriteIntPtr(handles, startup.Input);
             Marshal.WriteIntPtr(handles, nint.Size, startup.Output);
-            attributes.Add(HandleList, handles, 2 * nint.Size);
+            if (error != null) Marshal.WriteIntPtr(handles, 2 * nint.Size, startup.Error);
+            attributes.Add(HandleList, handles, handleCount * nint.Size);
             string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             // Windows expands the profile variables during AppContainer creation. Never inherit host paths.
             string environment = $"LOCALAPPDATA={cwd}\0SystemRoot={windows}\0TEMP={cwd}\0TMP={cwd}\0USERPROFILE={cwd}\0\0";
@@ -273,6 +281,7 @@ internal static class CoWorkerSandbox
             Id = info.ProcessId;
             input.DisposeLocalCopyOfClientHandle();
             output.DisposeLocalCopyOfClientHandle();
+            error?.DisposeLocalCopyOfClientHandle();
             Check(IsProcessInJob(process, job, out bool member), "verify-job");
             if (!member) throw new InvalidDataException("unexpected-job");
             VerifyToken(process, sid);
@@ -294,6 +303,13 @@ internal static class CoWorkerSandbox
                 Check(GetExitCodeProcess(process!, out uint code), "exit-code");
                 return code;
             }
+        }
+
+        // The emulator's watchdog and all three pipe pumps can request termination.
+        // Closing the job in Dispose remains the final fail-closed backstop.
+        internal void Terminate()
+        {
+            if (!job.IsInvalid && !job.IsClosed) Check(TerminateJobObject(job, 1), "terminate-job");
         }
 
         public void Dispose()

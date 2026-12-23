@@ -276,6 +276,10 @@ internal sealed class McpServer(Stream input, Stream output, AgentCommands servi
                     await ReplyAsync(header, id, result, token);
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+                catch (McpError e)
+                {
+                    await ErrorAsync(header, id, e.Code, e.Message, cancellation.Token);
+                }
                 catch (Exception e)
                 {
                     await ErrorAsync(header, id, -32603, e.Message, cancellation.Token);

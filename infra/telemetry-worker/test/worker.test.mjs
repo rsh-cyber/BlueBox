@@ -798,3 +798,28 @@ test("ordinary bug summaries keep the declared scope and fence untrusted text", 
   assert.match(body, /待补证据/);
   assert.doesNotMatch(body, /\n```\n## Injected/);
 });
+
+test("TASK-130 relay accepts v2 coarse submissionPreflight.field values and rejects granular paths", () => {
+  const allowed = [
+    "declarativeSpec.specVersion",
+    "declarativeSpec.directoryTransforms",
+    "declarativeSpec.directoryResetPerEntry",
+    "declarativeSpec.payloadTransforms",
+    "declarativeSpec.compressionParameters",
+  ];
+  for (const field of allowed) {
+    const event = mailEvent("local-engine propose", {
+      "submissionPreflight.stage": "payload",
+      "submissionPreflight.rule": "private-value",
+      "submissionPreflight.field": field,
+    });
+    const res = validateEvent(event);
+    assert.deepEqual(res, { ok: true }, `Expected coarse v2 field ${field} to pass relay validation`);
+  }
+  const granular = mailEvent("local-engine propose", {
+    "submissionPreflight.stage": "payload",
+    "submissionPreflight.rule": "private-value",
+    "submissionPreflight.field": "declarativeSpec.payloadTransforms[0].tableHex",
+  });
+  assert.equal(validateEvent(granular).ok, false, "Granular indexed v2 field must be rejected by relay");
+});

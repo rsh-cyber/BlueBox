@@ -38,7 +38,10 @@ internal static partial class IssueProposalEvidence
             ["submissionPreflight.rule"] = ["size-limit", "signature-content", "single-token", "private-value", "text-safety", "hex-format", "schema"],
             ["submissionPreflight.field"] = ["magicHex", "companionHints", "name", "engineId", "lineageId", "extensions",
                 "algorithmNotes", "summary", "readerRoute", "declarativeSpec", "readerRoute.payloadXorHex",
-                "declarativeSpec.payloadXorHex", "declarativeSpec.directoryXorHex", "magicAnchor", "magicOffset",
+                "declarativeSpec.payloadXorHex", "declarativeSpec.directoryXorHex",
+                "declarativeSpec.specVersion", "declarativeSpec.directoryTransforms", "declarativeSpec.directoryResetPerEntry",
+                "declarativeSpec.payloadTransforms", "declarativeSpec.compressionParameters",
+                "magicAnchor", "magicOffset",
                 "executionKind", "recipe", "envelope"]
         };
 

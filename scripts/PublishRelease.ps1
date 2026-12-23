@@ -41,6 +41,10 @@ param(
     [string]$LlamaDir = $env:BLUEBOX_LLAMA_DIR,
     [string]$FFmpegDir = $env:BLUEBOX_FFMPEG_DIR,
     [string]$CoWorkerDir,
+    [string]$CoTraceDir,
+    [string]$CoEmuDir,
+    [string]$UnicornSourceArchive = 'D:\gal解包\04_工具\co-emu-toolchain\unicorn-2.1.4.tar.gz',
+    [switch]$SkipOptionalTools,
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9._-]*\.zip\z')][string]$PatchAssetName,
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9._-]*\.zip\z')][string]$FullAssetName,
     [AllowEmptyCollection()][ValidateSet('llama', 'ffmpeg', 'e5')][string[]]$IncludeTools,
@@ -54,6 +58,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
+if ($SkipOptionalTools -and !$PortableOnly) { throw 'SkipOptionalTools requires PortableOnly.' }
 if ($StripBlindTestDocs -and !$PortableOnly) { throw 'StripBlindTestDocs requires PortableOnly.' }
 if ($PortableOnly) {
     if (!$OutputDir -or !$Version -or !$SourceRevisionId -or $SkipFullPackage -or $PSBoundParameters.ContainsKey('PrivateKeyPath')) {
@@ -138,6 +143,40 @@ $toolUpdates = @($normalizedTools | Where-Object { $_ } | Select-Object -Unique)
 $needLlama = !$SkipFullPackage -or 'llama' -in $toolUpdates
 $needFFmpeg = !$SkipFullPackage -or 'ffmpeg' -in $toolUpdates
 $needE5 = !$SkipFullPackage -or 'e5' -in $toolUpdates
+if ($PortableOnly -and $SkipOptionalTools) { $needLlama = $false; $needFFmpeg = $false; $needE5 = $false }
+$traceFiles = @('tools/co-trace/BlueBox.CoTrace.x86.exe','tools/co-trace/BlueBox.CoTrace.x64.exe','tools/co-trace/source.json')
+$emuFiles = @(
+    'tools/co-emu/BlueBox.CoEmu.exe',
+    'tools/co-emu/source.json',
+    'tools/co-emu/licenses/AUTHORS.TXT',
+    'tools/co-emu/licenses/COPYING',
+    'tools/co-emu/licenses/COPYING.LGPL2',
+    'tools/co-emu/licenses/COPYING.LIB',
+    'tools/co-emu/licenses/COPYING_GLIB',
+    'tools/co-emu/licenses/CREDITS.TXT',
+    'tools/co-emu/licenses/LICENSE',
+    'tools/co-emu/licenses/QEMU-LICENSE',
+    'tools/co-emu/licenses/THIRD_PARTY_NOTICES.txt'
+)
+$traceRemovals = @($RemovedFiles | Where-Object { $_ -match '^tools/co-trace(?:/|$)' })
+if (@($traceRemovals | Where-Object { $_ -cnotin $traceFiles }).Count -or
+    @($traceFiles | Where-Object { $traceRemovals -ccontains $_ }).Count -notin 0,3) {
+    throw 'Remove the three co-trace files together.'
+}
+$emuRemovals = @($RemovedFiles | Where-Object { $_ -match '^tools/co-emu(?:/|$)' })
+if (@($emuRemovals | Where-Object { $_ -cnotin $emuFiles }).Count -or
+    (@($emuFiles | Where-Object { $emuRemovals -ccontains $_ }).Count -notin 0,$emuFiles.Count)) {
+    throw 'Remove all 11 co-emu files together.'
+}
+if (@($RemovedFiles | Where-Object { $_ -match '^tools/plugins(?:/|$)' }).Count) {
+    throw 'RemovedFiles cannot target the protected tools/plugins directory.'
+}
+if (!$PortableOnly -and !$CoEmuDir) {
+    $completeEmuRemoval = @($emuFiles | Where-Object { $emuRemovals -ccontains $_ }).Count -eq $emuFiles.Count
+    if (!$completeEmuRemoval) {
+        throw 'Formal release without -CoEmuDir (MIT flavor) must explicitly include all 11 tools/co-emu files in -RemovedFiles so legacy GPL sidecar files do not linger across updates.'
+    }
+}
 if (($RemovedFiles -contains 'tools/co-worker/BlueBox.CoWorker.x86.exe') -xor
     ($RemovedFiles -contains 'tools/co-worker/source.json')) {
     throw 'Remove the co-worker and its receipt together.'
@@ -257,6 +296,17 @@ function Get-PatchAssetInventory([string]$Root, [object[]]$Files) {
 function Test-PatchFile([string]$Name, [object]$Inventory) {
     # Application assets like WebP. Older clients don't recognize new allowedToolUpdates values.
     if ($Name -in 'tools/co-worker/BlueBox.CoWorker.x86.exe','tools/co-worker/source.json') { return $true }
+    if ($Name -match '^tools/co-trace(?:/|$)') {
+        if ($Name -cnotin $traceFiles) { throw "Unexpected co-trace package file: $Name" }
+        return $true
+    }
+    if ($Name -match '^tools/co-emu(?:/|$)') {
+        if ($Name -cnotin $emuFiles) { throw "Unexpected co-emu package file: $Name" }
+        return $true
+    }
+    if ($Name -match '^tools/plugins(?:/|$)') {
+        throw "Protected plugin files cannot be packaged in an app release: $Name"
+    }
     if ($Name -match '^(skill|licenses|引擎库|工具库|tools/webp)/') { return $true }
     if ($Name -match '^tools/student(?:/|$)') { return $false }
     if ($Name -match '^(models|tools/llama|tools/ffmpeg)(?:/|$)') {
@@ -288,6 +338,98 @@ function Copy-CoWorker([string]$Source, [string]$Desktop) {
         Assert-SafeParents $inputFile
         [IO.File]::Copy($inputFile, (Join-Path $destination $name))
     }
+}
+
+function Copy-CoTrace([string]$Source, [string]$Desktop) {
+    $sourceRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source)
+    Assert-SafeParents $sourceRoot
+    $destination = Join-Path $Desktop 'tools/co-trace'
+    Assert-SafeParents $destination
+    [void][IO.Directory]::CreateDirectory($destination)
+    foreach ($name in 'BlueBox.CoTrace.x86.exe','BlueBox.CoTrace.x64.exe','source.json') {
+        $inputFile = Join-Path $sourceRoot $name
+        Assert-SafeParents $inputFile
+        Assert-RequiredFiles $sourceRoot @($name)
+        if ((Get-Item -LiteralPath $inputFile -Force).Name -cne $name) { throw "Unexpected co-trace file name: $name" }
+        [IO.File]::Copy($inputFile, (Join-Path $destination $name))
+    }
+}
+
+function Copy-CoEmu([string]$Source, [string]$Desktop) {
+    $sourceRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source)
+    Assert-SafeParents $sourceRoot
+    $destination = Join-Path $Desktop 'tools/co-emu'
+    $destLicenses = Join-Path $destination 'licenses'
+    Assert-SafeParents $destination
+    [void][IO.Directory]::CreateDirectory($destLicenses)
+    foreach ($name in 'BlueBox.CoEmu.exe','source.json') {
+        $inputFile = Join-Path $sourceRoot $name
+        Assert-SafeParents $inputFile
+        Assert-RequiredFiles $sourceRoot @($name)
+        if ((Get-Item -LiteralPath $inputFile -Force).Name -cne $name) { throw "Unexpected co-emu file name: $name" }
+        [IO.File]::Copy($inputFile, (Join-Path $destination $name))
+    }
+    $sourceLicenses = Join-Path $sourceRoot 'licenses'
+    Assert-SafeParents $sourceLicenses
+    $licenseNames = @('AUTHORS.TXT','COPYING','COPYING.LGPL2','COPYING.LIB','COPYING_GLIB','CREDITS.TXT','LICENSE','QEMU-LICENSE','THIRD_PARTY_NOTICES.txt')
+    foreach ($name in $licenseNames) {
+        $inputFile = Join-Path $sourceLicenses $name
+        Assert-SafeParents $inputFile
+        Assert-RequiredFiles $sourceLicenses @($name)
+        if ((Get-Item -LiteralPath $inputFile -Force).Name -cne $name) { throw "Unexpected co-emu license file name: $name" }
+        [IO.File]::Copy($inputFile, (Join-Path $destLicenses $name))
+    }
+    if ((Get-FileHash -LiteralPath (Join-Path $destLicenses 'LICENSE') -Algorithm SHA256).Hash -ine
+        (Get-FileHash -LiteralPath (Join-Path $destLicenses 'COPYING') -Algorithm SHA256).Hash) {
+        throw 'CoEmu LICENSE and COPYING files must match.'
+    }
+}
+
+function New-CoEmuCorrespondingSourceZip([string]$DestinationZip, [string]$EmuDesktopDir, [string]$UnicornTar, [string]$ScratchDir, [string]$ReleaseVersion) {
+    $expectedUnicornSha = 'EA8863F095A0136388694E5A6063AFD9BB7650E30243DD6251AF59C5CE5601F4'
+    $tarFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($UnicornTar)
+    Assert-SafeParents $tarFull
+    if (!(Test-Path -LiteralPath $tarFull -PathType Leaf)) {
+        throw "GPLv2 corresponding source obligation requires unicorn-2.1.4.tar.gz at: $tarFull"
+    }
+    $actualUnicornSha = (Get-FileHash -LiteralPath $tarFull -Algorithm SHA256).Hash
+    if ($actualUnicornSha -ine $expectedUnicornSha) {
+        throw "Unicorn source archive SHA-256 mismatch: $actualUnicornSha"
+    }
+    $srcStage = Join-Path $ScratchDir 'co-emu-src'
+    [void][IO.Directory]::CreateDirectory((Join-Path $srcStage 'src/BlueBox.CoEmu'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $srcStage 'scripts'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $srcStage 'licenses'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $srcStage 'upstream'))
+    foreach ($item in Get-ChildItem -LiteralPath (Join-Path $repo 'src/BlueBox.CoEmu') -File -Force) {
+        [IO.File]::Copy($item.FullName, (Join-Path $srcStage "src/BlueBox.CoEmu/$($item.Name)"))
+    }
+    [IO.File]::Copy((Join-Path $repo 'scripts/Build-CoEmu.ps1'), (Join-Path $srcStage 'scripts/Build-CoEmu.ps1'))
+    [IO.File]::Copy($tarFull, (Join-Path $srcStage 'upstream/unicorn-2.1.4.tar.gz'))
+    foreach ($item in Get-ChildItem -LiteralPath (Join-Path $EmuDesktopDir 'licenses') -File -Force) {
+        [IO.File]::Copy($item.FullName, (Join-Path $srcStage "licenses/$($item.Name)"))
+    }
+    $readmeText = @"
+BlueBox.CoEmu $ReleaseVersion — GPLv2 Corresponding Source Archive
+SPDX-License-Identifier: GPL-2.0-only
+
+Contents:
+- src/BlueBox.CoEmu/          BlueBox.CoEmu host/runner C++17 source & notices
+- scripts/Build-CoEmu.ps1     Reproducible MSVC x64 + Unicorn 2.1.4 static build script
+- upstream/unicorn-2.1.4.tar.gz  Upstream Unicorn 2.1.4 / QEMU source (SHA-256 $expectedUnicornSha)
+- licenses/                   Full GPLv2 / LGPL / QEMU / Unicorn license set
+
+Build prerequisites: Visual Studio 2022 (MSVC x64 C++ tools), Windows 10/11 SDK, CMake 3.20+.
+Place upstream/unicorn-2.1.4.tar.gz under your offline toolchain directory and run scripts/Build-CoEmu.ps1.
+"@
+    [IO.File]::WriteAllText((Join-Path $srcStage 'README-BUILD.txt'), $readmeText, $utf8)
+    $stageFiles = @(Get-PublishFiles $srcStage)
+    $sums = foreach ($f in $stageFiles | Sort-Object -Property Name) {
+        "$((Get-FileHash -LiteralPath $f.Path -Algorithm SHA256).Hash.ToLowerInvariant())  $($f.Name)"
+    }
+    [IO.File]::WriteAllText((Join-Path $srcStage 'SHA256SUMS.txt'), ($sums -join "`n") + "`n", $utf8)
+    $finalFiles = @(Get-PublishFiles $srcStage)
+    New-ReleaseZip $DestinationZip $finalFiles
 }
 
 function Assert-RequiredFiles([string]$Root, [string[]]$Names) {
@@ -406,6 +548,8 @@ try {
     } finally { Pop-Location }
     # The join checks Test-PortableIntegrity on the final staged pair before creating any ZIPs.
     if ($CoWorkerDir) { Copy-CoWorker $CoWorkerDir $desktop }
+    if ($CoTraceDir) { Copy-CoTrace $CoTraceDir $desktop }
+    if ($CoEmuDir) { Copy-CoEmu $CoEmuDir $desktop }
     & (Join-Path $PSScriptRoot 'JoinPortablePublish.ps1') -Desktop $desktop -Cli $cli | Out-Host
 
     Assert-RequiredFiles $desktop @(
@@ -478,6 +622,24 @@ try {
     [IO.File]::WriteAllText($unsignedFile, ($manifest | ConvertTo-Json -Depth 4), $utf8)
     & (Join-Path $desktop 'bluebox-cli.exe') --sign-update-manifest $unsignedFile $key (Join-Path $assets 'latest.json')
     if ($LASTEXITCODE -ne 0) { throw 'Release signing or verification failed.' }
+
+    if ($CoEmuDir) {
+        $coEmuSrcZip = Join-Path $assets "BlueBox-CoEmu-$version-src.zip"
+        New-CoEmuCorrespondingSourceZip $coEmuSrcZip (Join-Path $desktop 'tools/co-emu') $UnicornSourceArchive $scratch $version
+    }
+
+    $emptyPluginCatalog = [ordered]@{
+        schemaVersion = 1
+        keyId = 'official-v1'
+        publishedAtUtc = [DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+        plugins = @()
+        signatureAlgorithm = 'ECDSA-P256-SHA256'
+        signature = ''
+    }
+    $unsignedPluginsFile = Join-Path $scratch 'unsigned-plugins.json'
+    [IO.File]::WriteAllText($unsignedPluginsFile, ($emptyPluginCatalog | ConvertTo-Json -Depth 4), $utf8)
+    & (Join-Path $desktop 'bluebox-cli.exe') --sign-plugin-catalog $unsignedPluginsFile $key (Join-Path $assets 'plugins.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Plugin catalog signing or verification failed.' }
 
     # Expose all files together after successful verification. Directory.Move never overwrites a release.
     Assert-SafeParents $parent

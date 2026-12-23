@@ -56,9 +56,12 @@ public partial class IssueProposalWindow : Window
         LoadEvidence();
     }
 
+    private bool needsUserDescription;
+
     private IssueDraft NewDraft()
     {
         var draft = IssueProposalRouting.DraftFor(evidence);
+        needsUserDescription = false;
         if (workbenchSummary == null) return draft;
         bool scan = evidence.Command == "scan";
         string actual = workbenchSummary;
@@ -76,6 +79,26 @@ public partial class IssueProposalWindow : Window
                 }
                 actual += "\n" + line;
             }
+        }
+        // When the workbench only saw a generic normal-route target with no auto-detected
+        // package or task failure, leave key narrative fields blank so users describe the
+        // actual game and symptom instead of submitting an untouched boilerplate template.
+        bool genericNormal = draft.Title.Length == 0 && draft.Actual.Length == 0 &&
+            workbenchSummary.Trim() == "AI 共解工作台。工作台提供常规共解入口。";
+        if (genericNormal)
+        {
+            needsUserDescription = true;
+            return draft with
+            {
+                Title = "",
+                Reproduction = scan ? "在提取资源中选择游戏文件夹，扫描后进入 AI 共解工作台。"
+                    : "从资源库选择项目，进入 AI 共解工作台。",
+                Actual = "",
+                Expected = "",
+                Impact = draft.Impact.Length > 0 ? draft.Impact : "请说明具体受影响的功能或资源。",
+                ProposedChange = "",
+                Acceptance = draft.Acceptance.Length > 0 ? draft.Acceptance : "请写明如何确认问题已解决。"
+            };
         }
         return draft with
         {
@@ -111,7 +134,9 @@ public partial class IssueProposalWindow : Window
             (evidence.Missing.Length == 0 ? "" : "\n待补字段  " + string.Join("、", evidence.Missing));
         TargetDetail.Text = IssueProposalRouting.TargetSummary(evidence) +
             (evidence.Missing.Contains("additionalFacts") ? "  已优先保留目标包，更多事实见本机报告。" : "");
-        Notice.Text = "保存后在待确认提案中审核。";
+        Notice.Text = needsUserDescription
+            ? "未检测到明确报错或封包故障。请先在「标题」「实际表现」「预期结果」「希望解决的问题」写明公开作品名与具体现象后再保存。"
+            : "保存后在待确认提案中审核。";
     }
 
     private void TargetChanged(object sender, SelectionChangedEventArgs e)

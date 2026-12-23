@@ -21,6 +21,8 @@ internal static class Program
         public string? ReceiptId { get; init; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public ManifestReceiptChain? ReceiptChain { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? Guide { get; init; }
     }
 
     public static async Task<int> Main(string[] args)
@@ -28,6 +30,10 @@ internal static class Program
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args.FirstOrDefault() == UpdateManifestSigner.Argument)
             return UpdateManifestSigner.Run(args);
+        if (args.FirstOrDefault() == PluginManifestSigner.CatalogArgument)
+            return PluginManifestSigner.RunCatalog(args);
+        if (args.FirstOrDefault() == PluginManifestSigner.PackageArgument)
+            return PluginManifestSigner.RunPackage(args);
 
         bool explicitReceipts = args.Contains("--receipts") || args.Contains("--recheck");
         try { RoundControl.Configure(ref args); }
@@ -159,7 +165,9 @@ internal static class Program
         new(1, command, false, error is ArgumentException ? 1 : 3,
             command == "local-engine propose" && error.Data["proposalReason"] is string reason
                 ? new { reasonCode = reason, guidance = error.Message } : command == "decode" ? error.Data["decodeEvidence"] : null, [],
-            new(error.GetType().Name, error is OperationCanceledException ? "操作已取消。" : error.Message));
+            new(error.GetType().Name, error is OperationCanceledException ? "操作已取消。" :
+                command == "pe" ? "PE 静态分析未完成。请核对参数、输入权限、路径范围与文件结构。" : error.Message))
+            { Guide = AgentGuideCatalog.ForOutcome(command, error is ArgumentException ? 1 : 3, error.GetType().Name, null) };
 
     private static byte[] Serialize(Envelope envelope, bool pretty)
     {
@@ -182,7 +190,10 @@ internal static class Program
             visible = notices.Length == 0 ? ["有待核事项，请查完整结果。"] : notices;
         }
         return new(1, command, error == null, result.ExitCode, result.Data, visible, error)
-            { IssueSummary = result.Issues ?? [], OmittedWarnings = all.Count - visible.Count };
+            {
+                IssueSummary = result.Issues ?? [], OmittedWarnings = all.Count - visible.Count,
+                Guide = AgentGuideCatalog.ForOutcome(command, result.ExitCode, result.FailureReason, result.Data)
+            };
     }
 
     internal static async Task<AgentResult> Execute(AgentCommands service, CommandLine options, string? report,
@@ -206,8 +217,11 @@ internal static class Program
             token.ThrowIfCancellationRequested();
             var reply = await coClient.SendAsync(options.ToCoTask(), pairingCode, token);
             var data = JsonSerializer.SerializeToElement(reply, CoTaskWire.Json);
+            string failureMsg = reply.Code == "pipe-access-denied"
+                ? "无法连接到运行中的蓝匣桌面端（pipe-access-denied）：当前 CLI/MCP 进程可能处于受限沙箱或隔离令牌中，被系统阻止访问宿主机命名管道。请在宿主侧配置蓝匣 MCP，或为本会话放开沙箱权限后重试。"
+                : $"共解步骤未执行或未完成（{reply.Code}）。请查任务状态与停止条件。";
             return reply.Ok ? new AgentResult(data) :
-                new AgentResult(data, 3, [$"共解步骤未执行或未完成（{reply.Code}）。请查任务状态与停止条件。"])
+                new AgentResult(data, 3, [failureMsg])
                 { FailureReason = reply.Code };
         }
         using var writer = RoundControl.EnterOperation(options);
@@ -223,10 +237,13 @@ internal static class Program
             "workspace" when RoundControl.ExternalStatement is { } statement => AgentEvidence.External(statement, RoundControl.ScriptFile, RoundControl.ManifestFile),
             "workspace" => service.Workspace(projectOptions.SettingsPath, report),
             "project register" => service.RegisterExistingProject(input, projectOptions.SettingsPath, report, token),
-            "db query" => service.Query(options.Get("--engine"), options.Get("--ext"), options.Get("--magic"), options.Has("--stats"), token),
+            "db query" => service.Query(options.Get("--engine"), options.Get("--ext"), options.Get("--magic"), options.Has("--stats"),
+                options.Get("--kind"), options.Get("--capability"), token),
             "rules export" => service.Rules(projectOptions.RulesPath, options.Get("--project")),
             "inspect" => service.Inspect(input, options.Number("--max-files") ?? 20_000, options.Number("--depth") ?? 10,
                 options.Has("--hash"), progress, token),
+            "pe" => service.Pe(input, options.Get("--mode")!, options.Get("--source-root"),
+                options.Get("--rva"), options.Number("--count"), options.Number("--length"), options.Has("--struct-hint"), token),
             "probe" => service.Probe(input, options.Get("--mode")!, options.Get("--anchor") ?? "head",
                 options.LongNumber("--offset") ?? 0, options.Number("--length") ?? 256, options.Number("--scan-bytes") ?? 16 * 1024 * 1024,
                 options.Number("--max-hits") ?? 64, options.Number("--sample-bytes") ?? (options.Get("--mode")=="script" ? 4096 : 16 * 1024), options.Has("--struct-hint"), token, options.Get("--reference"),
@@ -261,6 +278,7 @@ internal static class Program
             "local-engine dry-run" => service.DryRunLocalEngine(input,
                 options.Proposal ?? LocalEngineCli.ReadProposalFile(options.Get("--proposal")!, token, dryRun: true),
                 options.Number("--sample-limit") ?? 10, token),
+            "local-engine verify-oracle" => VerifyOracle(service, input, options, token),
             "local-engine propose" => service.LocalEnginePropose(input, options.Get("--project")!,
                 options.Proposal ?? LocalEngineCli.ReadProposalFile(options.Get("--proposal")!, token), token),
             "local-engine withdraw" => service.LocalEngineWithdraw(input, token),
@@ -268,6 +286,12 @@ internal static class Program
             _ when options.IsTelemetry && managementRoot != null => await TelemetryCli.RunAsync(managementRoot, options, token),
             _ => throw new ArgumentException("未知命令。运行 capabilities 查看支持的操作。")
         };
+    }
+
+    private static AgentResult VerifyOracle(AgentCommands service, string input, CommandLine options, CancellationToken token)
+    {
+        var request = options.OracleRequest ?? LocalEngineCli.ReadOracleRequestFile(options.Get("--request")!, token);
+        return service.VerifyOracleLocalEngine(input, request.Spec, request.Cases, token);
     }
 
     private sealed class StderrProgress(InvocationRecord? record) : IProgress<WorkProgress>

@@ -56,7 +56,7 @@ public partial class MainWindow
         {
             "x86" => "主程序为 x86。", "x64" => "主程序为 x64。", _ => ""
         };
-        if (route is CoRoute.UnsupportedProtected or CoRoute.Uncertain &&
+        if (route is CoRoute.SandboxTrace or CoRoute.UnsupportedProtected or CoRoute.Uncertain &&
             edition.Packages.Any(p => p.Family == "Hxv4" && !CoHxPlan.Unreadable(p)))
             text += "未确认可用的解密组件（BOOTSTRAP）。";
         int damaged = edition.Packages.Count(CoHxPlan.Unreadable);
@@ -69,6 +69,7 @@ public partial class MainWindow
     {
         string observation = _coRoute switch
         {
+            CoRoute.SandboxTrace => "发现受保护封包，未匹配到内置解密组件，已开放只读沙箱探测。",
             CoRoute.UnsupportedProtected => "发现受保护封包，未匹配到内置沙箱方案。",
             CoRoute.Uncertain => "封包情况尚未完全核实，建议先做常规排查。",
             CoRoute.Sandbox => "发现受保护封包，已匹配可申请授权的沙箱方案。",
@@ -121,6 +122,40 @@ public partial class MainWindow
         value is { Length: <= 32 } && System.Text.RegularExpressions.Regex.IsMatch(value,
             @"\A\d{1,5}\.\d{1,5}\.\d{1,5}(?:-(?:a|b|alpha|beta|rc)\d{0,4})?\z") ? value : null;
 
+    private static Dictionary<string, int>? ProjectFeedbackCategories(ProjectDocument document, string root, ProjectSession? session)
+    {
+        IEnumerable<AssetRecord>? assets = session?.Assets;
+        if (assets == null && document.AssetCount > 0 && document.AssetCount <= 200_000)
+        {
+            try
+            {
+                string index = SafeFiles.Child(root, "assets.jsonl");
+                if (File.Exists(index) && new FileInfo(index).Length <= 64L * 1024 * 1024)
+                    assets = DataJson.ReadLines<AssetRecord>(index);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or JsonException)
+            {
+                assets = null;
+            }
+        }
+        if (assets == null) return null;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var asset in assets)
+        {
+            string category = !string.IsNullOrWhiteSpace(asset.Category) ? asset.Category
+                : asset.Kind switch
+                {
+                    "image" => "图像",
+                    "audio" => "其他音频",
+                    "video" => "视频",
+                    "script" => "脚本",
+                    _ => "待解码资源"
+                };
+            counts[category] = counts.GetValueOrDefault(category) + 1;
+        }
+        return counts.Count > 0 ? counts : null;
+    }
+
     private static object ProjectFeedback(ProjectDocument document, string root, ProjectSession? session, bool workbench)
     {
         var extraction = document.ExtractionSource;
@@ -131,14 +166,23 @@ public partial class MainWindow
             document.CoExtraction?.Origin != "ingest" ? CoverageSummary.From(document) :
             document.CoExtraction.NativeBaseline is { DiagnosticOnly: false } baseline ? baseline.Summary :
             new { state = "unrecorded" };
+        string mode = document.CoExtraction?.Origin switch
+        {
+            "ingest" => "ingest",
+            { Length: > 0 } => "external",
+            _ => "native"
+        };
+        var categories = ProjectFeedbackCategories(document, root, session);
         return new { schemaVersion = 1, command = "extract", data = new
         {
             project = root, appVersion = workbench ? FeedbackVersion(document.AppVersion) : document.AppVersion,
+            mode,
             assets = session?.Assets.Count ?? document.AssetCount, lines = session?.Lines.Count ?? document.DialogueCount,
             engine = workbench ? AgentFormatDb.FeedbackIdentifier(document.Engine) : document.Engine,
             diagnosticOnly = session != null ? !CoverageSummary.HasOutput(session) :
                 document.HasVerifiedOutput == false && document.DialogueCount == 0,
             coverageSummary = summary, extractionSource = extraction,
+            categories,
             packages = new { coverage = FeedbackCoverage(document.PackageCoverage, workbench) }
         } };
     }

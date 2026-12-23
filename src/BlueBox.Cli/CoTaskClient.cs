@@ -33,6 +33,9 @@ internal sealed class CoTaskClient(string stateRoot)
     public async Task<CoTaskReply> SendAsync(CoTaskCommand command, string? pairingCode = null,
         CancellationToken cancellationToken = default)
     {
+        var request = new CoRequest(Environment.ProcessId, sessionId, command);
+        if (!command.ValidExtractionOptions() || !CoTaskWire.FitsRequest(request))
+            return new(false, "invalid-request");
         try
         {
             var endpoint = Discover();
@@ -48,15 +51,23 @@ internal sealed class CoTaskClient(string stateRoot)
                 PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
-            await pipe.ConnectAsync(1000, timeout.Token).ConfigureAwait(false);
+            try
+            {
+                await pipe.ConnectAsync(1000, timeout.Token).ConfigureAwait(false);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return new(false, "pipe-access-denied");
+            }
             if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint pid) || pid != endpoint.ProcessId)
                 return new(false, "session-denied");
             byte[] challenge = new byte[32];
             await pipe.ReadExactlyAsync(challenge, timeout.Token).ConfigureAwait(false);
-            var request = new CoRequest(Environment.ProcessId, sessionId, command);
             var message = new CoEnvelope<CoRequest>(request, CoTaskWire.Sign(key, endpoint, challenge, request));
+            if (JsonSerializer.SerializeToUtf8Bytes(message, CoTaskWire.Json).Length > CoTaskWire.RequestBytes)
+                return new(false, "invalid-request");
             await CoTaskWire.WriteAsync(pipe, message, CoTaskWire.RequestBytes, timeout.Token).ConfigureAwait(false);
-            timeout.CancelAfter(TimeSpan.FromMinutes(31));
+            timeout.CancelAfter(TimeSpan.FromMinutes(CoTaskPolicy.MaxGrantMinutes + 5));
             var response = await CoTaskWire.ReadAsync<CoEnvelope<CoTaskReply>>(pipe, CoTaskWire.ReplyBytes, timeout.Token)
                 .ConfigureAwait(false);
             if (response.Body == null || !CryptographicOperations.FixedTimeEquals(response.Proof,

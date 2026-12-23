@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Collections.ObjectModel;
 
 namespace BlueBox.Core;
 
@@ -15,6 +16,12 @@ public sealed record CoTaskBinding(string TargetKind, string ProjectId, string P
     Dictionary<string, string> Packages, string[] Tools, CoTaskBudget Budget)
 {
     public Dictionary<string, string> Components { get; init; } = new();
+    internal CoTracePlan? TracePlan { get; init; }
+    internal CoTraceLimits? TraceLimits { get; init; }
+    internal int MaxTraceAttempts { get; init; } = CoTraceContract.DefaultMaxTraceAttempts;
+    internal CoEmuPlan? EmuPlan { get; init; }
+    internal CoEmuLimits? EmuLimits { get; init; }
+    internal int MaxEmuAttempts { get; init; } = CoEmuContract.DefaultMaxEmuAttempts;
     internal CoHxPlan? HxPlan { get; init; }
     internal CoHxCandidate[] HxPlanCandidates { get; init; } = [];
     internal string[] HxSkippedPackages { get; init; } = [];
@@ -61,6 +68,10 @@ public sealed record CoStepSnapshot(string CallId, string PackageId, string Tool
     public CoHxScriptVoiceSummary? HxScriptVoice { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CoHxPipelineSummary? HxPipeline { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CoTraceReport? TraceReport { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CoEmuReport? EmuReport { get; init; }
 }
 public sealed record CoTaskSnapshot(string TaskId, CoTaskState State, CoStepSnapshot[] Steps,
     int AttemptsLeft, long BytesLeft, int FilesLeft, int SecondsLeft,
@@ -85,6 +96,18 @@ public sealed record CoTaskSnapshot(string TaskId, CoTaskState State, CoStepSnap
     public int? HostSecondsLeft { get; init; }
     public string PublicationState { get; init; } = "unpublished";
     // Keep the chosen mode in completed receipts. It does not confer any further write rights.
+    internal static bool MatchesReadOnlyScope(string[] tools, string[] components) =>
+        tools.Length is >= 1 and <= 2 && tools.Length == components.Length &&
+        tools.Distinct(StringComparer.Ordinal).Count() == tools.Length &&
+        tools.All(tool => tool switch
+        {
+            CoTraceContract.Action => components.Contains(CoTraceContract.Component),
+            CoEmuContract.Action => components.Contains(CoEmuContract.Component),
+            _ => false
+        });
+
+    private bool HasReadOnlyGrant => State is CoTaskState.Active or CoTaskState.Finalizing or CoTaskState.Completed &&
+        Packages.Length == 0 && Policy == CoWritePolicy.StageOnly && !RegisterOnSuccess && MatchesReadOnlyScope(Tools, Components);
     private bool HasNativeGrant => State is CoTaskState.Active or CoTaskState.Finalizing or CoTaskState.Completed &&
         Components is [CoHxPlan.Component] && Packages.Length > 0 &&
         (Tools.Contains(CoHxPlan.Action) || Tools.Contains(CoHxPlan.Extract));
@@ -96,6 +119,7 @@ public sealed record CoTaskSnapshot(string TaskId, CoTaskState State, CoStepSnap
         CoTaskState.PendingDecision => "pending",
         CoTaskState.Rejected or CoTaskState.Stopped or CoTaskState.Invalidated => "denied",
         CoTaskState.Expired => "expired",
+        _ when HasReadOnlyGrant => "trace-only",
         _ when !HasNativeGrant => "simulation-only",
         _ when Policy == CoWritePolicy.StageOnly => "stage-only",
         _ => "commit-ready"
@@ -106,6 +130,7 @@ public sealed record CoTaskSnapshot(string TaskId, CoTaskState State, CoStepSnap
         "denied" => ["任务未获授权、已停止或已失效。"],
         "expired" => ["本次授权已到期。"],
         _ when State == CoTaskState.Completed => [],
+        "trace-only" => ["仅允许已授权的只读沙箱分析（动态探测或局部 CPU 验证），未授权项目写入或自动建库。"],
         "simulation-only" => ["仅允许诊断演练，未授权真实组件和项目写入。"],
         "stage-only" => ["仅允许暂存，未授权新建项目或追加补丁。"],
         _ when HxCommit?.Written == true => ["项目已发布，不得重复写入。"],
@@ -113,6 +138,16 @@ public sealed record CoTaskSnapshot(string TaskId, CoTaskState State, CoStepSnap
     };
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HasCondensedHistory { get; init; }
+}
+
+public interface ICoTraceExecutor
+{
+    Task<CoTaskOutput> ExecuteTraceAsync(string callId, CoTracePlan plan, CoTraceLimits limits, CancellationToken token);
+}
+
+public interface ICoEmuExecutor
+{
+    Task<CoTaskOutput> ExecuteEmuAsync(string callId, CoEmuPlan plan, CoEmuLimits limits, CoEmuRequestSpec request, CancellationToken token);
 }
 
 public interface ICoTaskExecutor
@@ -128,6 +163,10 @@ public sealed record CoTaskOutput(bool Success, long Bytes = 1, int Files = 1, s
     public CoHxComposeSummary? HxCompose { get; init; }
     public CoHxScriptVoiceSummary? HxScriptVoice { get; init; }
     public CoHxPipelineSummary? HxPipeline { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CoTraceReport? TraceReport { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CoEmuReport? EmuReport { get; init; }
 }
 
 /// <summary>One instance per desktop card. The broker authenticates its bound client before calling HandleAsync.</summary>
@@ -147,14 +186,15 @@ public sealed class CoTaskPolicy : IDisposable
     private sealed record Input(string Path, string Sha256, long Length, DateTime LastWrite)
     {
         internal CoPackageProof? Proof { get; init; }
+        internal bool IsPackage { get; init; }
         public static Input Capture(string path, CancellationToken token, bool package = false)
         {
             token.ThrowIfCancellationRequested();
             path = AgentPaths.Input(path, false);
             using var file = File.OpenRead(path);
-            var digest = SafeFiles.HashStream(file, token);
-            return new(path, digest, file.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle))
-                { Proof = package ? new(file, digest) : null };
+            var capture = CoPackageProof.HashAndCapture(file, token);
+            return new(path, capture.Hash, capture.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle))
+                { IsPackage = package, Proof = package ? capture.Proof : null };
         }
     }
 
@@ -171,12 +211,18 @@ public sealed class CoTaskPolicy : IDisposable
         public CoHxComposeSummary? Composition;
         public CoHxScriptVoiceSummary? Audit;
         public CoHxPipelineSummary? Pipeline;
+        public CoTraceReport? TraceReport;
+        public CoEmuReport? EmuReport;
+        public bool IsTrace => Command.ToolId == CoTraceContract.Action;
+        public bool IsEmu => Command.ToolId == CoEmuContract.Action;
         public bool IsWriter => CoHxPlan.IsWriter(Command.ToolId);
         public bool Extracting;
         private volatile CoStepProgress? progress;
         public void Report(CoStepProgress current) => progress = current;
         public CoStepSnapshot Snapshot(int? position = null) => new(Command.CallId!, Command.PackageId ?? "", Command.ToolId!, State, Reason)
         {
+            TraceReport = this.TraceReport,
+            EmuReport = this.EmuReport,
             HxEvidence = Evidence, HxExtract = Extraction, HxCompose = Composition, HxScriptVoice = Audit, HxPipeline = Pipeline,
             Progress = State switch
             {
@@ -210,6 +256,12 @@ public sealed class CoTaskPolicy : IDisposable
     private readonly SemaphoreSlim slots;
     // One writer per task manifest. A cancelled writer still owns this slot while its partial receipt settles.
     private readonly SemaphoreSlim extractSlot = new(1, 1);
+    private readonly SemaphoreSlim traceSlot = new(1, 1);
+    private readonly SemaphoreSlim emuSlot = new(1, 1);
+    private int traceAttempts;
+    private int emuAttempts;
+    private readonly IReadOnlyDictionary<string, CoPackageProof>? traceProofs;
+    private readonly IReadOnlyDictionary<string, CoPackageProof>? emuProofs;
     private readonly Dictionary<string, Input> packages;
     private readonly Dictionary<string, Input> components;
     private readonly Dictionary<string, Step> steps = new(StringComparer.Ordinal);
@@ -225,6 +277,9 @@ public sealed class CoTaskPolicy : IDisposable
     private string? reason;
     private DateTimeOffset deadline;
     private long grantedAt;
+    public const int MinGrantMinutes = 1;
+    public const int DefaultGrantMinutes = 60;
+    public const int MaxGrantMinutes = 300;
     private static readonly TimeSpan HostWindow = TimeSpan.FromMinutes(30);
     private long? hostStartedAt;
     private DateTimeOffset hostDeadline;
@@ -236,20 +291,33 @@ public sealed class CoTaskPolicy : IDisposable
 
     public string TaskId { get; } = Guid.NewGuid().ToString("N");
     public string? BindingDigest { get; private set; }
-    internal int PackageStrongReads => packages.Values.Sum(p => p.Proof!.StrongReads);
+    internal int PackageStrongReads => packages.Values.Sum(p => p.Proof?.StrongReads ?? 1);
+    internal int? TraceStrongReads(string relativePath) => traceProofs?.GetValueOrDefault(relativePath)?.StrongReads;
+    internal int? EmuStrongReads(string relativePath) => emuProofs?.GetValueOrDefault(relativePath)?.StrongReads;
     internal long PackageBytes(string id) => packages[id].Length;
     private bool hostWriting;
     private int runningExecutors;
     internal bool HasActiveWriter { get { lock (gate) return hostWriting || runningExecutors != 0; } }
     // A detached, host-only view of the actual grant. No pending choices or writable bridge.
+    private static CoTracePlan? CloneTrace(CoTracePlan? plan) => plan == null ? null :
+        plan with { Files = [.. plan.Files], Warnings = [.. plan.Warnings], InitialProofs = null };
+    private static CoEmuPlan? CloneEmu(CoEmuPlan? plan) => plan == null ? null :
+        plan with { Files = [.. plan.Files], Warnings = [.. plan.Warnings], InitialProofs = null };
+
+    private static IReadOnlyDictionary<string, CoPackageProof>? ForkProofs(IReadOnlyDictionary<string, CoPackageProof>? proofs)
+        => proofs == null ? null : new ReadOnlyDictionary<string, CoPackageProof>(
+            proofs.ToDictionary(p => p.Key, p => p.Value.Fork(), StringComparer.OrdinalIgnoreCase));
+
     internal CoTaskBinding? AuthorizedBinding
     {
         get
         {
             lock (gate)
-                return BindingDigest != null && binding.HxPlan is { } plan ? binding with
+                return BindingDigest != null && (binding.HxPlan != null || binding.TracePlan != null || binding.EmuPlan != null) ? binding with
                 {
-                    HxPlan = plan with { Packages = [.. plan.Packages] },
+                    HxPlan = binding.HxPlan is { } plan ? plan with { Packages = [.. plan.Packages] } : null,
+                    TracePlan = CloneTrace(binding.TracePlan),
+                    EmuPlan = CloneEmu(binding.EmuPlan),
                     Packages = new(binding.Packages), Components = new(binding.Components),
                     Tools = [.. binding.Tools], CommitBridge = null
                 } : null;
@@ -273,7 +341,9 @@ public sealed class CoTaskPolicy : IDisposable
         if (budget.Duration <= TimeSpan.Zero || budget.Duration.TotalSeconds > int.MaxValue ||
             budget.MaxAttempts < 1 || budget.MaxBytes < 1 || budget.MaxFiles < 1 || budget.MaxConcurrency < 1 ||
             string.IsNullOrWhiteSpace(binding.ProjectId) || string.IsNullOrWhiteSpace(binding.BuildId) ||
-            string.IsNullOrWhiteSpace(binding.TargetKind) || binding.Packages.Count == 0 || binding.Tools.Length == 0)
+            string.IsNullOrWhiteSpace(binding.TargetKind) || binding.Tools.Length == 0 ||
+            binding.Packages.Count == 0 && (binding.TracePlan == null || !binding.Tools.Contains(CoTraceContract.Action)) &&
+            (binding.EmuPlan == null || !binding.Tools.Contains(CoEmuContract.Action)))
             throw new ArgumentException("共解目标、预算或可用范围无效。");
 
         string root = AgentPaths.Input(binding.SourceRoot);
@@ -297,19 +367,71 @@ public sealed class CoTaskPolicy : IDisposable
             return result;
         }
 
+        var trace = CloneTrace(binding.TracePlan);
+        traceProofs = ForkProofs(binding.TracePlan?.InitialProofs);
+        CoTraceLimits? traceLimits = null;
+        if (trace != null)
+        {
+            traceLimits = binding.TraceLimits ?? new();
+            traceLimits.Validate();
+            if (binding.MaxTraceAttempts is < 1 or > CoTraceContract.MaxAllowedTraceAttempts ||
+                !CoTracePlanBuilder.Root(trace.SourceRoot).Equals(root, StringComparison.OrdinalIgnoreCase) ||
+                trace.Files.Length is < 1 or > 1024 || trace.Files[0].Kind != "executable" ||
+                trace.ExecutableRelativePath != trace.Files[0].RelativePath || trace.ExecutableSha256 != trace.Files[0].Sha256 ||
+                !binding.Components.TryGetValue(CoTraceContract.Component, out string? exe) || !File.Exists(exe) ||
+                !Path.GetFullPath(exe).Equals(trace.Files[0].SourcePath, StringComparison.OrdinalIgnoreCase) ||
+                !CoTracePlanBuilder.Source(root, trace.ExecutableRelativePath).Equals(trace.Files[0].SourcePath, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("沙箱探测目标与选样清单不一致。");
+        }
+        var emu = CloneEmu(binding.EmuPlan);
+        emuProofs = ForkProofs(binding.EmuPlan?.InitialProofs);
+        CoEmuLimits? emuLimits = null;
+        Input? emuComponent = null;
+        if (emu != null)
+        {
+            emuLimits = binding.EmuLimits ?? new();
+            try { emuLimits.Validate(); }
+            catch (InvalidDataException error) { throw new ArgumentException("CPU 验证预算无效。", error); }
+            if (binding.MaxEmuAttempts is < 1 or > CoEmuContract.MaxAllowedEmuAttempts ||
+                !CoTracePlanBuilder.Root(emu.SourceRoot).Equals(root, StringComparison.OrdinalIgnoreCase) ||
+                emu.Files.Length is < 1 or > 1024 || emu.Files.Any(f => f == null ||
+                    !CoEmuPlanBuilder.IsRelative(f.RelativePath) || f.Bytes < 0 || f.Sha256 is not { Length: 64 } ||
+                    !f.Sha256.All(char.IsAsciiHexDigit) || f.Kind is not ("pe-x86" or "pe-x64" or "sample")) ||
+                emu.Files.Select(f => f.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != emu.Files.Length ||
+                !binding.Components.TryGetValue(CoEmuContract.Component, out string? target) || !File.Exists(target))
+                throw new ArgumentException("CPU 验证目标与选样清单不一致。");
+            var chosen = emu.Files.FirstOrDefault(f => f.Kind == "pe-x86" && f.Bytes <= emuLimits.MaxTargetPeBytes &&
+                string.Equals(f.SourcePath, Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase));
+            if (chosen == null) throw new ArgumentException("CPU 验证目标与选样清单不一致。");
+            try
+            {
+                using var file = CoEmuPlanBuilder.OpenVerified(emu, chosen,
+                    emuProofs?.GetValueOrDefault(chosen.RelativePath), true, preparationToken);
+                if (CoEmuPlanBuilder.Architecture(file, emuLimits.MaxTargetPeBytes) != chosen.Kind)
+                    throw new InvalidDataException("invalid-pe");
+                emuComponent = new(chosen.SourcePath, chosen.Sha256, file.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle));
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            { throw new ArgumentException("CPU 验证目标与选样清单不一致。", error); }
+        }
         packages = Capture(binding.Packages, package: true);
         // A preview default is not a grant. Defer opening the chosen EXE until the decision so
         // a disappeared alternative cannot block the other independently verified sources.
         var candidates = binding.HxPlanCandidates.Select(c => c with
             { Plan = c.Plan with { Packages = [.. c.Plan.Packages] } }).ToArray();
-        components = Capture(binding.Components.Where(p => candidates.Length == 0 ||
-            p.Key != CoHxPlan.Component).ToDictionary());
+        components = Capture(binding.Components.Where(p => (candidates.Length == 0 ||
+            p.Key != CoHxPlan.Component) && (emuComponent == null || p.Key != CoEmuContract.Component)).ToDictionary());
+        if (emuComponent != null) components.Add(CoEmuContract.Component, emuComponent);
+        if (trace != null && !components[CoTraceContract.Component].Sha256.Equals(trace.ExecutableSha256, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("沙箱探测目标的文件摘要已变化。");
         allowedPackages = packages.Keys.ToArray();
         allowedComponents = binding.Components.Keys.Order(StringComparer.Ordinal).ToArray();
         allowedTools = binding.Tools.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         if (!allowedTools.All(LogicalId)) throw new ArgumentException("工具标识无效。");
         this.binding = binding with
         {
+            TracePlan = trace, TraceLimits = traceLimits,
+            EmuPlan = emu, EmuLimits = emuLimits,
             HxPlan = binding.HxPlan is { } hx ? hx with { Packages = [.. hx.Packages] } : null,
             HxPlanCandidates = candidates, HxWarnings = [], HxSkippedPackages = [],
             SourceRoot = root, ProjectRoot = Output(binding.ProjectRoot),
@@ -331,6 +453,20 @@ public sealed class CoTaskPolicy : IDisposable
 
     private static string Digest(object data) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(data)));
+
+    // The request is already validated. Detach all mutable arrays and normalize equivalent
+    // text encodings so a reordered JSON object or different hex case cannot change its identity.
+    private static CoEmuRequestSpec NormalizeEmuRequest(CoEmuRequestSpec request) => request with
+    {
+        TargetPe = request.TargetPe.Replace('\\', '/'),
+        Calls = request.Calls.Select(c => c with { Args = [.. c.Args] }).ToArray(),
+        Inputs = request.Inputs?.Select(i => i with
+            { Hex = i.Hex?.ToLowerInvariant(), RelPath = i.RelPath?.Replace('\\', '/') }).ToArray(),
+        Output = request.Output is { } output ? output with { InitHex = output.InitHex?.ToLowerInvariant() } : null,
+        Scratch = request.Scratch is { } scratch ? scratch with { InitHex = scratch.InitHex?.ToLowerInvariant() } : null,
+        MemoryWrites = request.MemoryWrites?.Select(w => w with { Hex = w.Hex.ToLowerInvariant() }).ToArray(),
+        Readbacks = request.Readbacks == null ? null : [.. request.Readbacks]
+    };
 
     internal const long DefaultNativeBytes = 16L << 30;
     internal const long MediumNativeBytes = 32L << 30;
@@ -369,8 +505,17 @@ public sealed class CoTaskPolicy : IDisposable
         }
     }
 
+    private void FreezeTraceFile(CoTraceSampleFile item)
+    {
+        var plan = binding.TracePlan!;
+        using var file = CoTracePlanBuilder.OpenVerified(plan, item,
+            traceProofs?.GetValueOrDefault(item.RelativePath), false, lifetime.Token);
+        if (item.Kind == "executable" && CoTracePlanBuilder.Architecture(file) != plan.Arch)
+            throw new InvalidDataException("input-changed");
+    }
+
     internal bool Decide(bool approve, string[] packages, string[] tools, CoWritePolicy policy, bool register,
-        string[]? components, long? approvedBytes, int? candidateIndex = null)
+        string[]? components, long? approvedBytes, int? candidateIndex = null, TimeSpan? approvedDuration = null)
     {
         lock (gate)
         {
@@ -382,12 +527,27 @@ public sealed class CoTaskPolicy : IDisposable
                 End(CoTaskState.Rejected, "rejected");
                 return true;
             }
+            if (approvedDuration is { } customDuration &&
+                (customDuration < TimeSpan.FromMinutes(MinGrantMinutes) ||
+                 customDuration > TimeSpan.FromMinutes(MaxGrantMinutes))) return false;
             if (tools.Contains(CoHxPlan.Compose) && (!tools.Contains(CoHxPlan.Extract) || executor is not ICoPimgExecutor))
                 return false;
             if (tools.Contains(CoHxPlan.Pipeline) && (!tools.Contains(CoHxPlan.Compose) || !tools.Contains(CoHxPlan.Audit)) ||
                 tools.Contains(CoHxPlan.Audit) && (!tools.Contains(CoHxPlan.Extract) || executor is not ICoPipelineExecutor))
                 return false;
             bool hx = tools.Contains(CoHxPlan.Action) || tools.Contains(CoHxPlan.Extract);
+            bool trace = tools.Contains(CoTraceContract.Action);
+            bool emu = tools.Contains(CoEmuContract.Action);
+            bool readOnly = trace || emu;
+            if (readOnly)
+            {
+                if (hx || packages.Length != 0 || policy != CoWritePolicy.StageOnly || register || approvedBytes != null ||
+                    candidateIndex != null || components == null || !CoTaskSnapshot.MatchesReadOnlyScope(tools, components) ||
+                    trace && (binding.TracePlan == null || executor is not ICoTraceExecutor) ||
+                    emu && (binding.EmuPlan == null || executor is not ICoEmuExecutor)) return false;
+            }
+            else if (components?.Contains(CoTraceContract.Component) == true ||
+                components?.Contains(CoEmuContract.Component) == true || packages.Length == 0) return false;
             if (approvedBytes is long tier && (!tools.Contains(CoHxPlan.Extract) ||
                 binding.Budget.MaxBytes != DefaultNativeBytes ||
                 tier is not (DefaultNativeBytes or MediumNativeBytes or LargeNativeBytes))) return false;
@@ -402,7 +562,7 @@ public sealed class CoTaskPolicy : IDisposable
                 components is not [CoHxPlan.Component] || !TrySelectSource(candidateIndex, out plan, out source) ||
                 packages.Except(plan!.Packages).Any())) return false;
             components ??= [];
-            if (packages.Length == 0 || tools.Length == 0 || !Enum.IsDefined(policy) ||
+            if (tools.Length == 0 || !Enum.IsDefined(policy) ||
                 policy == CoWritePolicy.StageOnly && register ||
                 policy == CoWritePolicy.CreateProject && binding.PlannedOutputRoot.Length == 0 ||
                 policy == CoWritePolicy.PatchProject && binding.ProjectRoot.Length == 0 ||
@@ -410,10 +570,40 @@ public sealed class CoTaskPolicy : IDisposable
                 components.Except(allowedComponents).Any()) return false;
             // Validate the complete grant before mutating pending state. Worker dispatch, input
             // rechecks, checkpointing and the digest must all use this one source and scope.
+            if (trace)
+            {
+                try
+                {
+                    foreach (var item in binding.TracePlan!.Files) FreezeTraceFile(item);
+                }
+                catch (Exception e) when (e is not OutOfMemoryException) { return false; }
+            }
+            if (emu)
+            {
+                try
+                {
+                    var approvedEmuPlan = binding.EmuPlan!;
+                    foreach (var item in approvedEmuPlan.Files)
+                    {
+                        using var file = CoEmuPlanBuilder.OpenVerified(approvedEmuPlan, item,
+                            emuProofs?.GetValueOrDefault(item.RelativePath), false, lifetime.Token);
+                        if (item.Kind != "sample" && CoEmuPlanBuilder.Architecture(file, binding.EmuLimits!.MaxTargetPeBytes) != item.Kind)
+                            throw new InvalidDataException("input-changed");
+                    }
+                }
+                catch (Exception e) when (e is not OutOfMemoryException) { return false; }
+            }
             var ids = packages.Distinct(StringComparer.Ordinal).ToArray();
             var componentIds = allowedComponents.Intersect(components).ToArray();
+            var grantedBudget = approvedDuration is { } chosenDuration
+                ? binding.Budget with { Duration = chosenDuration }
+                : binding.Budget;
             var granted = binding with
             {
+                Budget = grantedBudget,
+                TracePlan = trace ? binding.TracePlan : null, TraceLimits = trace ? binding.TraceLimits : null,
+                EmuPlan = emu ? binding.EmuPlan : null, EmuLimits = emu ? binding.EmuLimits : null,
+                CommitBridge = readOnly ? null : binding.CommitBridge,
                 HxPlanCandidates = [], HxPlan = plan == null ? null : plan with { Packages = ids },
                 Components = source == null ? componentIds.ToDictionary(id => id, id => this.components[id].Path)
                     : new() { [CoHxPlan.Component] = source.Path },
@@ -428,7 +618,7 @@ public sealed class CoTaskPolicy : IDisposable
             allowedTools = granted.Tools;
             allowedComponents = componentIds;
             inputs = allowedPackages.Select(id => this.packages[id])
-                .Concat(allowedComponents.Select(id => this.components[id])).ToArray();
+                .Concat(allowedComponents.Where(id => id != CoEmuContract.Component).Select(id => this.components[id])).ToArray();
             this.policy = policy;
             this.register = register;
             remainingBytes = approvedBytes ?? binding.Budget.MaxBytes;
@@ -437,10 +627,22 @@ public sealed class CoTaskPolicy : IDisposable
                 TaskId, binding.TargetKind, binding.ProjectId, binding.ProjectRoot, binding.PlannedOutputRoot,
                 binding.SourceRoot, binding.EntranceIndex, binding.BuildId, binding.BlindRoundId, binding.StagingRoot,
                 Budget = binding.Budget with { MaxBytes = remainingBytes },
-                binding.HxPlan, policy, register, allowedPackages, allowedTools, allowedComponents, inputs
+                binding.HxPlan, policy, register, allowedPackages, allowedTools, allowedComponents, inputs,
+                TracePlan = binding.TracePlan is { } p ? new
+                {
+                    p.ExecutableRelativePath, p.ExecutableSha256, p.Arch, p.TotalBytes,
+                    Files = p.Files.Select(f => new { f.RelativePath, f.Bytes, f.Sha256, f.Kind })
+                } : null,
+                binding.TraceLimits, binding.MaxTraceAttempts,
+                EmuPlan = binding.EmuPlan is { } emuPlan ? new
+                {
+                    Files = emuPlan.Files.Select(f => new { f.RelativePath, f.Bytes, f.Sha256, f.Kind })
+                } : null,
+                binding.EmuLimits, binding.MaxEmuAttempts
             });
             decisions++;
-            History?.Authorization(true, hx, policy, register, binding.Budget with { MaxBytes = remainingBytes });
+            History?.Authorization(true, hx, policy, register, binding.Budget with { MaxBytes = remainingBytes }, readOnly: readOnly,
+                maxTraceAttempts: trace ? binding.MaxTraceAttempts : null, maxEmuAttempts: emu ? binding.MaxEmuAttempts : null);
             state = CoTaskState.Active;
             grantedAt = clock.GetTimestamp();
             deadline = clock.GetUtcNow() + binding.Budget.Duration;
@@ -498,12 +700,29 @@ public sealed class CoTaskPolicy : IDisposable
                 if (input.Proof is { } proof)
                 {
                     using var file = File.OpenRead(AgentPaths.Input(input.Path, false));
-                    if (!proof.Verify(file, input.Sha256, token, force: final)) return "input-changed";
+                    if (file.Length != input.Length || !proof.Verify(file, input.Sha256, token, force: final)) return "input-changed";
                     continue;
                 }
-                if (metadataOnly && File.GetLastWriteTimeUtc(input.Path) == input.LastWrite &&
+                if (!input.IsPackage && metadataOnly && File.GetLastWriteTimeUtc(input.Path) == input.LastWrite &&
                     new FileInfo(input.Path).Length == input.Length) continue;
                 if (Input.Capture(input.Path, token).Sha256 != input.Sha256) return "input-changed";
+            }
+            if (binding.TracePlan is { } tracePlan)
+            {
+                foreach (var sample in tracePlan.Files)
+                {
+                    var proof = traceProofs?.GetValueOrDefault(sample.RelativePath);
+                    using var file = CoTracePlanBuilder.OpenVerified(tracePlan, sample, proof,
+                        sample.Kind == "executable" || proof == null, token);
+                }
+            }
+            if (binding.EmuPlan is { } emuPlan)
+            {
+                foreach (var sample in emuPlan.Files)
+                {
+                    var proof = emuProofs?.GetValueOrDefault(sample.RelativePath);
+                    using var file = CoEmuPlanBuilder.OpenVerified(emuPlan, sample, proof, sample.Kind != "sample" || proof == null, token);
+                }
             }
             return (metadataOnly ? monitorValid : stillValid)?.Invoke() == false ? "context-changed" : null;
         }
@@ -532,17 +751,15 @@ public sealed class CoTaskPolicy : IDisposable
         if (terminalLedger == null && commit?.PackageLedger.Length is not > 0 &&
             binding.HxPlan is { } plan && executor is ICoPipelineExecutor { HostStage: { } stage })
             terminalLedger = stage.TerminalLedger(TaskId, plan.EditionId, Targets());
-        if (checkpoints.Release() && executor is ICoPipelineExecutor pipeline)
+        if (checkpoints.Release() && binding.HxPlan != null && executor is ICoPipelineExecutor pipeline)
             pipeline.ReleaseStage();
     }
 
     private void Abort(Step step, string code)
     {
         CompleteStep(step, CoStepState.Cancelled, code);
-        // Only the internal stream writers combine this token with the desktop grant.
-        // Propagate to that linked token before acknowledging stop, or a paused writer
-        // can resume and publish another member while the cancellation callback is queued.
-        if (step.Extracting) step.Cancellation.Cancel();
+        // Writers and live read-only sandbox steps must observe stop before cancellation is acknowledged.
+        if (step.Extracting || step.IsTrace || step.IsEmu) step.Cancellation.Cancel();
         else _ = step.Cancellation.CancelAsync();
     }
 
@@ -617,7 +834,7 @@ public sealed class CoTaskPolicy : IDisposable
     {
         step.State = status;
         step.Reason = error;
-        if (step.IsWriter) return;
+        if (step.IsWriter || step.IsTrace || step.IsEmu) return;
         remainingBytes += step.Command.Limit!.Value;
         remainingFiles++;
         string target = policy == CoWritePolicy.PatchProject ? binding.ProjectRoot : binding.PlannedOutputRoot;
@@ -660,6 +877,7 @@ public sealed class CoTaskPolicy : IDisposable
                 command.CallId != null && (!LogicalId(command.CallId) ||
                     command.Action is not ("invoke" or "cancel" or "result")))
                 return new(false, "invalid-request");
+            if (command.EmuRequest is { } emuRequest) command = command with { EmuRequest = NormalizeEmuRequest(emuRequest) };
 
             ExpireIfNeeded();
             switch (command.Action)
@@ -692,7 +910,8 @@ public sealed class CoTaskPolicy : IDisposable
                 case "finish":
                     if (state == CoTaskState.Completed) return Reply(true, "completed");
                     if (state != CoTaskState.Active) return Closed();
-                    if (steps.Values.Any(s => s.Pending || s.Extracting)) return Reply(false, "task-busy");
+                    if (steps.Values.Any(s => s.Pending || s.Extracting) ||
+                        runningExecutors != 0 && (binding.TracePlan != null || binding.EmuPlan != null)) return Reply(false, "task-busy");
                     // Seal the authorised set once. Retries can only finish the same receipts, never
                     // restart a worker, add a new step or move the independent host deadline.
                     if (policy != CoWritePolicy.StageOnly && allowedTools.Contains(CoHxPlan.Extract) && hostStartedAt == null)
@@ -700,7 +919,7 @@ public sealed class CoTaskPolicy : IDisposable
                         hostStartedAt = clock.GetTimestamp();
                         hostDeadline = clock.GetUtcNow() + HostWindow;
                     }
-                    binding.CommitBridge?.BeginAttempt();
+                    if (policy != CoWritePolicy.StageOnly) binding.CommitBridge?.BeginAttempt();
                     state = CoTaskState.Finalizing;
                     break;
                 case "invoke":
@@ -710,23 +929,37 @@ public sealed class CoTaskPolicy : IDisposable
                     if (hostStartedAt != null) return Reply(false, "finish-pending");
                     bool writer = CoHxPlan.IsWriter(command.ToolId);
                     bool entire = writer && command.PackageId == null;
-                    if (!LogicalId(command.CallId) || !entire && !LogicalId(command.PackageId) || !LogicalId(command.ToolId) ||
+                    bool trace = command.ToolId == CoTraceContract.Action;
+                    bool emu = command.ToolId == CoEmuContract.Action;
+                    bool readOnly = trace || emu;
+                    bool noPackage = entire || readOnly;
+                    if (!LogicalId(command.CallId) || !noPackage && !LogicalId(command.PackageId) || !LogicalId(command.ToolId) ||
+                        readOnly && (command.PackageId != null || command.Limit != null) ||
                         command.Limit is < 1 or > 1024) return Reply(false, "invalid-request");
 
                     bool derive = command.ToolId == CoHxPlan.Action;
                     if (derive && command.Limit != null) return Reply(false, "invalid-request");
                     int bytes = derive ? Xp3CoCompatProfile.MaxJsonBytes : command.Limit ?? 1;
-                    string digest = writer ? Digest(command) : Digest(new { command.PackageId, command.ToolId, Limit = bytes });
+                    string digest = trace ? Digest(new { command.ToolId, command.TraceTimeoutMs, command.TraceMaxEvents }) :
+                        emu ? Digest(new { command.ToolId, command.EmuRequest }) :
+                        writer ? Digest(command) : Digest(new { command.PackageId, command.ToolId, Limit = bytes });
                     if (steps.TryGetValue(command.CallId!, out Step? prior))
                         return prior.Digest == digest ? StepReply(prior) : Reply(false, "call-id-conflict");
-                    if (!entire && !allowedPackages.Contains(command.PackageId) || !allowedTools.Contains(command.ToolId) ||
+                    bool unauthorized = !noPackage && !allowedPackages.Contains(command.PackageId) || !allowedTools.Contains(command.ToolId) ||
+                        trace && (!allowedComponents.Contains(CoTraceContract.Component) || binding.TracePlan == null ||
+                            binding.TraceLimits is not { } caps || command.TraceTimeoutMs > caps.TimeoutMs ||
+                            command.TraceMaxEvents > caps.MaxEvents) ||
+                        emu && (!allowedComponents.Contains(CoEmuContract.Component) || binding.EmuPlan == null || binding.EmuLimits == null) ||
                         command.VoicePackageId != null && !allowedPackages.Contains(command.VoicePackageId) ||
                         (derive || writer) && (binding.HxPlan == null || !entire && !binding.HxPlan.Packages.Contains(command.PackageId!) ||
-                            !allowedComponents.Contains(CoHxPlan.Component)))
+                            !allowedComponents.Contains(CoHxPlan.Component));
+                    string? scopeError = unauthorized ? "out-of-scope" : emu
+                        ? command.EmuRequest!.ValidateAgainst(binding.EmuPlan!, binding.EmuLimits!) : null;
+                    if (scopeError != null)
                     {
                         // Bound the receipt history even when a client repeatedly requests new out-of-scope IDs.
-                        if (skipped >= 256) return Reply(false, "out-of-scope");
-                        var skippedStep = new Step(command, digest) { State = CoStepState.Skipped, Reason = "out-of-scope" };
+                        if (skipped >= 256) return Reply(false, scopeError);
+                        var skippedStep = new Step(command, digest) { State = CoStepState.Skipped, Reason = scopeError };
                         steps.Add(command.CallId!, skippedStep);
                         skipped++;
                         return StepReply(skippedStep);
@@ -734,15 +967,33 @@ public sealed class CoTaskPolicy : IDisposable
                     // Do not issue legacy reservations against the writer's live allowance.
                     if (!writer && steps.Values.Any(s => s.IsWriter && (s.Pending || s.Extracting)))
                         return Reply(false, "task-busy");
-                    if (attempts >= binding.Budget.MaxAttempts || !writer && (bytes > remainingBytes || remainingFiles < 1))
+                    bool readOnlyCap = trace && traceAttempts >= binding.MaxTraceAttempts ||
+                        emu && emuAttempts >= binding.MaxEmuAttempts;
+                    // CoEmu grants have independently exhausted tools. Keep the other
+                    // authorized tool and the final receipt available until the task ends.
+                    bool otherReadOnlyAvailable =
+                        (trace && allowedTools.Contains(CoEmuContract.Action) && emuAttempts < binding.MaxEmuAttempts) ||
+                        (emu && allowedTools.Contains(CoTraceContract.Action) && traceAttempts < binding.MaxTraceAttempts);
+                    if (readOnlyCap && otherReadOnlyAvailable && attempts < binding.Budget.MaxAttempts)
+                    {
+                        if (skipped >= 256) return Reply(false, "budget-exhausted");
+                        var exhausted = new Step(command, digest) { State = CoStepState.Skipped, Reason = "budget-exhausted" };
+                        steps.Add(command.CallId!, exhausted);
+                        skipped++;
+                        return StepReply(exhausted);
+                    }
+                    if (attempts >= binding.Budget.MaxAttempts || readOnlyCap ||
+                        !readOnly && !writer && (bytes > remainingBytes || remainingFiles < 1))
                     {
                         End(CoTaskState.Invalidated, "budget-exhausted");
                         return Closed();
                     }
-                    admitted = new Step(writer ? command : command with { Limit = bytes }, digest);
+                    admitted = new Step(writer || readOnly ? command : command with { Limit = bytes }, digest);
                     steps.Add(command.CallId!, admitted);
                     attempts++;
-                    if (!writer)
+                    if (trace) traceAttempts++;
+                    else if (emu) emuAttempts++;
+                    else if (!writer)
                     {
                         remainingBytes -= bytes;
                         remainingFiles--;
@@ -760,11 +1011,21 @@ public sealed class CoTaskPolicy : IDisposable
     {
         CancellationToken token = step.Cancellation.Token;
         bool acquired = false;
-        bool writer = false;
+        bool writer = false, tracing = false, emulating = false;
         bool executing = false;
         try
         {
-            if (step.IsWriter)
+            if (step.IsTrace)
+            {
+                await traceSlot.WaitAsync(token).ConfigureAwait(false);
+                tracing = true;
+            }
+            else if (step.IsEmu)
+            {
+                await emuSlot.WaitAsync(token).ConfigureAwait(false);
+                emulating = true;
+            }
+            else if (step.IsWriter)
             {
                 await extractSlot.WaitAsync(token).ConfigureAwait(false);
                 writer = true;
@@ -810,6 +1071,24 @@ public sealed class CoTaskPolicy : IDisposable
                     var target = packages[step.Command.PackageId!];
                     running = ((ICoHxExecutor)executor).ExecuteHxAsync(step.Command.CallId!, binding.HxPlan!,
                         source.Path, target.Path, target.Sha256, token);
+                }
+                else if (step.IsTrace)
+                {
+                    var caps = binding.TraceLimits!;
+                    var effective = caps with
+                    {
+                        TimeoutMs = step.Command.TraceTimeoutMs ?? caps.TimeoutMs,
+                        MaxEvents = step.Command.TraceMaxEvents ?? caps.MaxEvents
+                    };
+                    running = ((ICoTraceExecutor)executor).ExecuteTraceAsync(step.Command.CallId!,
+                        CloneTrace(binding.TracePlan)!, effective, token);
+                }
+                else if (step.IsEmu)
+                {
+                    var request = NormalizeEmuRequest(step.Command.EmuRequest!);
+                    var plan = CloneEmu(binding.EmuPlan)! with { InitialProofs = emuProofs };
+                    running = ((ICoEmuExecutor)executor).ExecuteEmuAsync(step.Command.CallId!, plan,
+                        request.EffectiveLimits(binding.EmuLimits!), request, token);
                 }
                 else running = executor.ExecuteAsync(step.Command, token);
             }
@@ -860,8 +1139,22 @@ public sealed class CoTaskPolicy : IDisposable
             lock (gate)
             {
                 if (!CanPublish(step, error)) return StepReply(step);
+                step.TraceReport = output.TraceReport;
+                if (step.IsEmu) step.EmuReport = output.EmuReport;
                 step.Evidence = output.HxEvidence;
-                if (checkpointFailed)
+                if (step.IsTrace)
+                {
+                    if (output.Success && step.TraceReport != null) CompleteStep(step, CoStepState.Completed);
+                    else CompleteStep(step, CoStepState.Failed,
+                        LogicalId(output.FailureCode) ? output.FailureCode : "execution-failed");
+                }
+                else if (step.IsEmu)
+                {
+                    if (output.Success && step.EmuReport is { Ok: true }) CompleteStep(step, CoStepState.Completed);
+                    else CompleteStep(step, CoStepState.Failed,
+                        LogicalId(output.FailureCode) ? output.FailureCode : "execution-failed");
+                }
+                else if (checkpointFailed)
                     CompleteStep(step, CoStepState.Failed, "checkpoint-failed");
                 else if (!output.Success && LogicalId(output.FailureCode))
                     CompleteStep(step, CoStepState.Failed, output.FailureCode);
@@ -901,6 +1194,8 @@ public sealed class CoTaskPolicy : IDisposable
             }
             if (acquired) slots.Release();
             if (writer) extractSlot.Release();
+            if (tracing) traceSlot.Release();
+            if (emulating) emuSlot.Release();
         }
     }
 

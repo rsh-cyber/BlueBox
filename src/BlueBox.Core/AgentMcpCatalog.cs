@@ -10,8 +10,8 @@ public static class AgentMcpCatalog
     public const string Argument = "--mcp";
 
     public static IReadOnlyList<string> Commands { get; } = Array.AsReadOnly<string>(
-        ["capabilities", "db query", "rules export", "inspect", "kirikiri inspect", "probe", "scan", "extract", "decode", "diagnose",
-         "organize", "ingest", "patch", "voice-align", "rollback", "workspace", "local-engine list", "local-engine preflight", "local-engine dry-run", "local-engine propose", "local-engine withdraw",
+        ["capabilities", "db query", "rules export", "inspect", "kirikiri inspect", "pe", "probe", "scan", "extract", "decode", "diagnose",
+         "organize", "ingest", "patch", "voice-align", "rollback", "workspace", "local-engine list", "local-engine preflight", "local-engine dry-run", "local-engine verify-oracle", "local-engine propose", "local-engine withdraw",
          "issue-proposal prepare", "issue-proposal submit", "issue-proposal list", "issue-proposal show", "issue-proposal revise",
          "tool-library search", "tool-library list", "tool-library get", "tool-library manage", "compatibility search",
          "co request", "co invoke", "co status", "co cancel", "co result", "co finish"]);
@@ -24,8 +24,12 @@ public static class AgentMcpCatalog
     public static IReadOnlyList<Resource> Resources { get; } = Array.AsReadOnly<Resource>(
     [
         new("bluebox://skill/SKILL.md", "BlueBox agent guide", "text/markdown"),
-        new("bluebox://skill/references/organize_rules.md", "Organization rules", "text/markdown"),
-        new("bluebox://skill/references/project_schema.md", "Project schema", "text/markdown"),
+        new(AgentGuideCatalog.OrganizeRulesUri, "Organization rules", "text/markdown"),
+        new(AgentGuideCatalog.ProjectSchemaUri, "Project schema", "text/markdown"),
+        new(AgentGuideCatalog.SandboxHxv4Uri, "Hxv4 sandbox workflow", "text/markdown"),
+        new(AgentGuideCatalog.SandboxTraceUri, "Read-only sandbox observation", "text/markdown"),
+        new(AgentGuideCatalog.FailureAttributionUri, "Failure attribution", "text/markdown"),
+        new(AgentGuideCatalog.IssueAndIntakeUri, "Issue feedback and verified intake", "text/markdown"),
         new("bluebox://skill/examples/workflows.md", "Example workflows", "text/markdown"),
         new("bluebox://capabilities", "BlueBox capabilities", "application/json"),
         new("bluebox://rules/effective", "Effective portable organization rules", "application/json"),

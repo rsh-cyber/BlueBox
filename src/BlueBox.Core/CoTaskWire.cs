@@ -25,7 +25,10 @@ public sealed record CoTaskCommand(string Action, string? TaskId = null, string?
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxScripts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxVoices = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VoicePackageId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VoiceScope = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VoiceScope = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TraceTimeoutMs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TraceMaxEvents = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CoEmuRequestSpec? EmuRequest = null)
 {
     // Limits apply to new targeted output files only, not the subsequent audit of published tracks.
     internal const int MaxVoiceBatch = 10000;
@@ -36,6 +39,18 @@ public sealed record CoTaskCommand(string Action, string? TaskId = null, string?
     // Check both at MCP bind time and again inside the host. Names are only hash inputs / table selectors.
     public bool ValidExtractionOptions()
     {
+        bool trace = Action == "invoke" && ToolId == CoTraceContract.Action;
+        bool emu = Action == "invoke" && ToolId == CoEmuContract.Action;
+        if (!trace && (TraceTimeoutMs != null || TraceMaxEvents != null)) return false;
+        if (!emu && EmuRequest != null) return false;
+        if (trace || emu)
+            return PackageId == null && Limit == null && Scope == null && MemberIndex == null &&
+                FileHash == null && StoredName == null && MaxMembers == null && UseHxNames == null &&
+                CandidateNames == null && ContainerPath == null && DiffName == null && MaxImages == null &&
+                ExportLayers == null && CgListPath == null && DiffMapPath == null && LayerId == null &&
+                MaxScripts == null && MaxVoices == null && VoicePackageId == null && VoiceScope == null &&
+                TraceTimeoutMs is null or (>= 500 and <= 15000) && TraceMaxEvents is null or (>= 16 and <= 8192) &&
+                (!emu || EmuRequest?.IsValid() == true);
         if (VoiceScope != null && (Action != "invoke" || ToolId != CoHxPlan.Extract || Scope != "package" ||
             VoiceScope is not ("targeted" or "full") || MaxVoices != null &&
             (VoiceScope != "targeted" || MaxMembers != null || MaxVoices is < 1 or > MaxVoiceBatch))) return false;
@@ -142,15 +157,18 @@ public static class CoTaskWire
     public static byte[] Sign<T>(byte[] key, CoEndpoint endpoint, byte[] challenge, T body) =>
         HMACSHA256.HashData(key, JsonSerializer.SerializeToUtf8Bytes(new { endpoint, challenge, body }, Json));
 
+    public static bool FitsRequest(CoRequest request) =>
+        JsonSerializer.SerializeToUtf8Bytes(new CoEnvelope<CoRequest>(request, new byte[32]), Json).Length <= RequestBytes;
+
     // Never let a long history of per-package reports crowd the requested step out of its signed frame.
     // The policy keeps all reports. co_result with a call ID always returns that full report in reply.Step.
     internal static CoTaskReply BoundHistory(CoTaskReply reply, int maximum = ReplyBytes)
     {
         static bool Detailed(CoStepSnapshot s) => s.HxExtract != null || s.HxCompose != null ||
-            s.HxScriptVoice != null || s.HxPipeline != null;
+            s.HxScriptVoice != null || s.HxPipeline != null || s.TraceReport != null || s.EmuReport != null;
         if (reply.Task is not { } task || !task.Steps.Any(Detailed)) return reply;
         var history = task.Steps.Select(s => s with
-            { HxExtract = null, HxCompose = null, HxScriptVoice = null, HxPipeline = null }).ToArray();
+            { HxExtract = null, HxCompose = null, HxScriptVoice = null, HxPipeline = null, TraceReport = null, EmuReport = null }).ToArray();
         var result = reply with { Task = task with { Steps = history, HasCondensedHistory = true } };
         int remaining = maximum - JsonSerializer.SerializeToUtf8Bytes(result, Json).Length - 128; // envelope and HMAC
         for (int i = history.Length - 1; i >= 0; --i)

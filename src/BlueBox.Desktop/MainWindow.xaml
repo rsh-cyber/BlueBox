@@ -812,7 +812,7 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
                         <StackPanel x:Name="CoTaskProfileNotice" Margin="28,7,0,0" Visibility="Collapsed">
                             <TextBlock Text="临时开启独立隔离沙箱" FontWeight="SemiBold"/>
                             <TextBlock Style="{StaticResource MutedText}" Margin="0,1,0,4"
-                                       Text="每个解密步骤都会临时创建独立隔离环境，用完自动清理，不能联网或改动游戏文件，也可随时撤销。"/>
+                                       Text="每个沙箱步骤都会临时创建独立隔离环境，用完自动清理，不能联网或改动游戏文件，也可随时撤销。"/>
                             <WrapPanel VerticalAlignment="Center">
                                 <CheckBox x:Name="CoTaskProfileOnce" Click="CoPackageClicked" Content="仅本次任务允许开启隔离沙箱"/>
                                 <TextBlock x:Name="CoTaskProfileMissingHint" Text="← 还需勾选此项才能点击下方授权" Foreground="#2459B8"
@@ -827,15 +827,45 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
                             <TextBlock Text="完成后怎么保存" Style="{StaticResource WorkbenchSection}"/>
                         </StackPanel>
                         <StackPanel Margin="28,5,0,0">
-                            <WrapPanel>
+                            <WrapPanel x:Name="CoTaskWriteModesPanel">
                                 <RadioButton x:Name="CoTaskCreate" Content="自动新建项目" GroupName="CoWriteMode" Checked="ChangeCoWriteMode" Margin="0,4,20,4"/>
                                 <RadioButton x:Name="CoTaskPatch" Content="补充到当前项目" GroupName="CoWriteMode" Checked="ChangeCoWriteMode" Margin="0,4,20,4"/>
                                 <RadioButton x:Name="CoTaskStage" Content="仅暂存测试（不建库）" GroupName="CoWriteMode" IsChecked="True" Checked="ChangeCoWriteMode" Margin="0,4,20,4"/>
                                 <CheckBox x:Name="CoTaskRegister" Content="完成后加入资源库" Click="ChangeCoWriteMode" IsEnabled="False" Margin="0,4"/>
                             </WrapPanel>
+                            <StackPanel x:Name="CoTaskTraceFollowUpPanel" Visibility="Collapsed" Margin="0,2,0,4">
+                                <CheckBox x:Name="CoTaskTraceFollowUpExtract" IsChecked="True" Click="CoTraceFollowUpChanged"
+                                          Content="探测结束后，允许 AI 用常规工具全量解包并加入资源库"/>
+                                <TextBlock x:Name="CoTaskTraceFollowUpHint" Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="22,3,0,0"
+                                           Text="沙箱探测阶段只看不改；收尾后若 AI 还原出封包或解密方法，可继续整作解包建库并加入资源库（常规工具不在沙箱写锁内）。"/>
+                            </StackPanel>
                             <TextBlock x:Name="CoTaskWriteResetNotice" TextWrapping="Wrap" Visibility="Collapsed" Foreground="#935509"
                                        Text="已取消解密授权，保存方式已切回仅暂存测试。" Margin="0,2,0,0" AutomationProperties.LiveSetting="Polite"/>
                             <TextBlock x:Name="CoTaskWriteHint" Style="{StaticResource MutedText}"/>
+                            <Grid x:Name="CoTaskDurationPanel" Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <TextBlock Text="任务限时" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <ComboBox Grid.Column="1" x:Name="CoTaskDurationPreset" AutomationProperties.Name="任务限时预设"
+                                          MinWidth="136" Padding="8,4" SelectedIndex="1" SelectionChanged="CoDurationPresetChanged">
+                                    <ComboBoxItem Content="30 分钟"/>
+                                    <ComboBoxItem Content="60 分钟（默认）"/>
+                                    <ComboBoxItem Content="120 分钟"/>
+                                    <ComboBoxItem Content="180 分钟"/>
+                                    <ComboBoxItem Content="300 分钟（上限）"/>
+                                    <ComboBoxItem Content="自定义分钟"/>
+                                </ComboBox>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                    <TextBox x:Name="CoTaskDurationMinutes" Width="64" Padding="6,4" Text="60" MaxLength="3"
+                                             VerticalContentAlignment="Center" AutomationProperties.Name="自定义限时（分钟）"
+                                             TextChanged="CoDurationMinutesChanged"/>
+                                    <TextBlock Text="分钟（1–300）" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Style="{StaticResource MutedText}"/>
+                                </StackPanel>
+                                <TextBlock Grid.Row="1" Grid.ColumnSpan="4" x:Name="CoTaskDurationHint" Margin="0,4,0,0"
+                                           Visibility="Collapsed" TextWrapping="Wrap" Foreground="Firebrick"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                            </Grid>
                             <Grid x:Name="CoTaskBudgetPanel" Visibility="Collapsed" Margin="0,6,0,0">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -906,11 +936,11 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
                                 <TextBlock Text="仅发给本次使用的 AI 对话，请勿公开分享。" Foreground="#526A90" FontSize="12" Margin="0,0,0,4" VerticalAlignment="Center"/>
                             </WrapPanel>
                             <TextBlock x:Name="CoTaskPairingHint" Style="{StaticResource MutedText}" Margin="0,2,0,6"
-                                       Text="请先点击下方「授权并开始共解」，再复制发给 AI（也可先发给 AI 连接，等授权后自动继续）。"/>
+                                       Text="点完下方「授权并开始共解」后，复制启动指令发给 AI 即可开始。"/>
                             <WrapPanel Margin="0,2,0,0">
                                 <TextBox x:Name="CoTaskCode" IsReadOnly="True" FontFamily="Consolas" FontSize="16" MinWidth="320"
                                          IsUndoEnabled="False" Padding="9,5" VerticalContentAlignment="Center" AutomationProperties.Name="本次配对码"/>
-                                <Button x:Name="CoTaskCopyPrompt" Content="复制发给 AI（含启动引导）"
+                                <Button x:Name="CoTaskCopyPrompt" Content="复制启动指令发给 AI"
                                         Click="CopyCoTaskCode" IsEnabled="False" Margin="8,0,0,0" Padding="12,6"/>
                                 <Button x:Name="CoTaskCopyCode" Content="仅复制配对码" Click="CopyCoTaskCode" IsEnabled="False"
                                         Margin="8,0,0,0" Padding="12,6"/>
@@ -1049,12 +1079,14 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
             <Button x:Name="NavTranslationSettings" Content="译  翻译设置" Style="{StaticResource SettingsTab}" Click="ShowTranslationSettings" IsEnabled="{Binding CanStartAction}"/>
             <Button x:Name="NavHelp" Content="i  使用说明" Style="{StaticResource SettingsTab}" Click="ShowHelp" IsEnabled="{Binding CanStartAction}"/>
             <Button x:Name="NavUpdate" Content="↻  软件更新" Style="{StaticResource SettingsTab}" Click="ShowUpdate" IsEnabled="{Binding CanStartAction}"/>
+            <Button x:Name="NavPlugins" Content="🧩  插件市场" Style="{StaticResource SettingsTab}" Click="ShowPlugins" IsEnabled="{Binding CanStartAction}"/>
             <Button x:Name="NavCoPermissions" Content="共解权限" Style="{StaticResource SettingsTab}" Click="ShowCoPermissions" IsEnabled="{Binding CanStartAction}"/>
             <Button x:Name="NavTelemetrySettings" Content="✉  反馈与改进" Style="{StaticResource SettingsTab}" Click="ShowTelemetrySettings" IsEnabled="{Binding CanStartAction}"/>
         </WrapPanel>
     </Border>
     <Grid Grid.Row="1">
         <local:TelemetrySettingsPanel x:Name="TelemetrySettingsView" Visibility="Collapsed"/>
+        <local:PluginMarketplacePanel x:Name="PluginMarketplaceView" Visibility="Collapsed"/>
         <ScrollViewer x:Name="CoPermissionsView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
             <StackPanel>
                 <TextBlock Text="共解权限" FontSize="28" FontWeight="SemiBold" Margin="0,0,0,20"/>
@@ -1113,7 +1145,9 @@ FontFamily="Microsoft YaHei UI,Segoe UI" FontSize="13" Foreground="{StaticResour
                         </DockPanel>
                         <CheckBox x:Name="UpdateAutoCheckBox" Content="启动时自动检查更新" AutomationProperties.Name="启动时自动检查更新" Margin="0,15,0,5"/>
                         <CheckBox x:Name="UpdateDomesticMirrorBox" Content="优先使用国内 GitHub 加速镜像（失败自动回退官方直连）"
-                                  AutomationProperties.Name="优先使用国内 GitHub 加速镜像" Margin="0,0,0,10"/>
+                                  AutomationProperties.Name="优先使用国内 GitHub 加速镜像" Margin="0,0,0,5"/>
+                        <CheckBox x:Name="UpdateAllowPrereleaseBox" Content="接收快照与预发布版本更新（尝鲜版可能不稳定）"
+                                  AutomationProperties.Name="接收快照与预发布版本更新" Margin="0,0,0,10"/>
                         <TextBlock Text="自定义 HTTPS 镜像前缀（选填）" Style="{StaticResource MutedText}" Margin="0,0,0,4"/>
                         <DockPanel>
                             <Button x:Name="UpdateSavePrefsButton" DockPanel.Dock="Right" Content="保存更新设置" Click="SaveAppUpdatePreferences"

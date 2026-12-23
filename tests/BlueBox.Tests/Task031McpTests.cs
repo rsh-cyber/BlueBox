@@ -54,10 +54,10 @@ internal static class Task031McpTests
                         .Select(item => item.GetString()).ToHashSet();
                     var forbidden = tool.GetProperty("inputSchema").GetProperty("not");
                     Require(choices.SetEquals(["mock-inspect", "mock-verify", "echo", CoHxPlan.Action, CoHxPlan.Extract, CoHxPlan.Compose,
-                            CoHxPlan.Audit, CoHxPlan.Pipeline]) &&
+                            CoHxPlan.Audit, CoHxPlan.Pipeline, CoTraceContract.Action, CoEmuContract.Action]) &&
                         forbidden.GetProperty("properties").GetProperty("toolId").GetProperty("enum").EnumerateArray()
                             .Select(p => p.GetString()).ToHashSet().SetEquals([CoHxPlan.Action, CoHxPlan.Extract, CoHxPlan.Compose,
-                                CoHxPlan.Audit, CoHxPlan.Pipeline]) &&
+                                CoHxPlan.Audit, CoHxPlan.Pipeline, CoTraceContract.Action, CoEmuContract.Action]) &&
                         fields.GetProperty("candidateNames").GetProperty("maxItems").GetInt32() == 16 &&
                         fields.GetProperty("scope").GetProperty("enum").EnumerateArray().Select(s => s.GetString())
                             .ToHashSet().SetEquals(["member", "package", "edition", "single", "staged", "catalog"]) &&
@@ -70,7 +70,7 @@ internal static class Task031McpTests
                         fields.GetProperty("voicePackageId").GetProperty("pattern").GetString() ==
                             fields.GetProperty("packageId").GetProperty("pattern").GetString() &&
                         forbidden.GetProperty("required").EnumerateArray().Any(p => p.GetString() == "limit"),
-                        "MCP must constrain Hxv4 requests to the package and approved task.");
+                        "MCP must constrain Hxv4 and read-only analysis requests to the approved task.");
                 }
                 var evidence = output.GetProperty("step").GetProperty("properties").GetProperty("hxEvidence").GetProperty("properties");
                 var extracted = output.GetProperty("step").GetProperty("properties").GetProperty("hxExtract").GetProperty("properties");
@@ -266,7 +266,7 @@ internal static class Task031McpTests
                 ExpectError(client.Request("tools/call", new { name, arguments }), -32602);
         });
 
-        RunClient($"TASK-031 MCP capability metadata, {Task031McpClient.ToolNames.Length} tool schemas and seven bundled resources agree", client =>
+        RunClient($"TASK-031 MCP capability metadata, {Task031McpClient.ToolNames.Length} tool schemas and {Task031McpClient.ResourceUris.Length} resources agree", client =>
         {
             var initial = client.Initialize("2025-03-26");
             Require(initial.GetProperty("protocolVersion").GetString() == "2025-11-25",
@@ -278,6 +278,10 @@ internal static class Task031McpTests
             foreach (var tool in tools)
             {
                 var schema = tool.GetProperty("inputSchema");
+                var outputSchema = tool.GetProperty("outputSchema");
+                Require(outputSchema.GetProperty("properties").GetProperty("guide").GetProperty("type").GetString() == "string" &&
+                    !outputSchema.GetProperty("required").EnumerateArray().Any(value => value.GetString() == "guide"),
+                    "Guide must be optional in every envelope.");
                 Require(!string.IsNullOrWhiteSpace(tool.GetProperty("description").GetString()) &&
                     schema.GetProperty("type").GetString() == "object" && !schema.GetProperty("additionalProperties").GetBoolean() &&
                     schema.GetProperty("properties").ValueKind == JsonValueKind.Object, $"Unbounded or incomplete tool schema: {tool}");
@@ -285,7 +289,9 @@ internal static class Task031McpTests
                 foreach (var name in required.EnumerateArray())
                     Require(schema.GetProperty("properties").TryGetProperty(name.GetString()!, out _), "Unspecified required argument.");
             }
-            var capabilities = client.Call("bluebox_capabilities").GetProperty("data").GetProperty("mcp");
+            var envelope = client.Call("bluebox_capabilities");
+            Require(!envelope.TryGetProperty("guide", out _), "Clean MCP success has a guide.");
+            var capabilities = envelope.GetProperty("data").GetProperty("mcp");
             Require(capabilities.GetProperty("transport").GetString() == "stdio" &&
                 capabilities.GetProperty("command").GetString()!.EndsWith("bluebox-cli.exe", StringComparison.OrdinalIgnoreCase) &&
                 capabilities.GetProperty("args").EnumerateArray().Single().GetString() == "--mcp" &&
@@ -308,6 +314,9 @@ internal static class Task031McpTests
                 if (uri.StartsWith("bluebox://skill/", StringComparison.Ordinal))
                 {
                     Require(mime.StartsWith("text/markdown", StringComparison.Ordinal), "Skill resource is not Markdown.");
+                    string relative = uri["bluebox://".Length..];
+                    byte[] bytes = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(Locate())!, relative));
+                    Require(bytes.SequenceEqual(System.Text.Encoding.UTF8.GetBytes(text)), "MCP resource differs from shipped UTF-8 bytes: " + uri);
                     if (uri is "bluebox://skill/SKILL.md" or "bluebox://skill/examples/workflows.md")
                         Require(text.Contains("--mcp", StringComparison.Ordinal) && text.Contains("bluebox_ingest", StringComparison.Ordinal) &&
                             text.Contains(CoHxPlan.Action, StringComparison.Ordinal) && text.Contains("step.hxEvidence", StringComparison.Ordinal) &&
@@ -332,6 +341,7 @@ internal static class Task031McpTests
                     "JSON resource does not describe the effective Core facts.");
             }
             ExpectError(client.Request("resources/read", new { uri = "bluebox://skill/../../Data/settings.json" }), -32002);
+            ExpectError(client.Request("resources/read", new { uri = AgentGuideCatalog.FailureAttributionUri + "#unknown" }), -32002);
             Ping(client);
         });
 
@@ -351,6 +361,25 @@ internal static class Task031McpTests
             ExpectError(client.Request("tools/call", new { name = "bluebox_inspect", arguments = new { path = "test", maxFiles = 2147483648L } }), -32602);
             ExpectError(client.Request("tools/call", new { name = "bluebox_inspect", arguments = new { path = "test", surprise = true } }), -32602);
             ExpectError(client.Request("tools/call", new { name = "bluebox_inspect", arguments = new { } }), -32602);
+            ExpectError(client.Request("tools/call", new { name = "bluebox_db_query", arguments = new { kind = "bogus" } }), -32602);
+            ExpectError(client.Request("tools/call", new { name = "bluebox_db_query", arguments = new { kind = "SCRIPT" } }), -32602);
+            ExpectError(client.Request("tools/call", new { name = "bluebox_db_query", arguments = new { capability = "repack" } }), -32602);
+            var dbTool = client.Request("tools/list").GetProperty("result").GetProperty("tools").EnumerateArray()
+                .Single(t => t.GetProperty("name").GetString() == "bluebox_db_query");
+            var dbOutputProps = dbTool.GetProperty("outputSchema").GetProperty("properties").GetProperty("data").GetProperty("properties");
+            Require(dbOutputProps.TryGetProperty("filters", out _) && dbOutputProps.TryGetProperty("formats", out _) &&
+                dbOutputProps.TryGetProperty("localEngines", out _) && dbOutputProps.TryGetProperty("stats", out _),
+                "bluebox_db_query outputSchema missing core matrix properties.");
+            var filtered = client.Call("bluebox_db_query", new { kind = "script", capability = "parse-text", stats = true }).GetProperty("data");
+            Require(filtered.GetProperty("formats").GetArrayLength() > 0 &&
+                filtered.GetProperty("formats").EnumerateArray().All(row =>
+                    row.GetProperty("kind").GetString() == "script" &&
+                    row.GetProperty("capabilities").GetProperty("parseText").GetBoolean() &&
+                    !row.GetProperty("capabilities").GetProperty("repack").GetBoolean()) &&
+                filtered.GetProperty("stats").GetProperty("formatMatrix").GetProperty("repackSupported").GetBoolean() == false &&
+                filtered.GetProperty("stats").GetProperty("matchedMatrix").GetProperty("totalFormats").GetInt32() ==
+                    filtered.GetProperty("formats").GetArrayLength(),
+                "MCP bluebox_db_query kind/capability matrix filtering failed.");
             Ping(client);
         });
 
@@ -377,10 +406,12 @@ internal static class Task031McpTests
             string output = Path.Combine(staged, "blocked");
             Directory.CreateDirectory(staged);
             File.WriteAllBytes(Path.Combine(staged, "broken.ogg"), "OggS-truncated"u8.ToArray());
-            client.Call("bluebox_ingest", new { stagedDir = staged, output }, exitCode: 1);
-            Require(!Directory.Exists(output), "MCP bypassed Core's disjoint path validation.");
+            var hardFailure = client.Call("bluebox_ingest", new { stagedDir = staged, output }, exitCode: 1);
+            Require(hardFailure.GetProperty("guide").GetString() == AgentGuideCatalog.FailureAttributionUri &&
+                !Directory.Exists(output), "Hard failure route or Core's disjoint path validation was lost.");
             var partial = client.Call("bluebox_ingest", new { stagedDir = staged, output = Path.Combine(work, "partial-project") }, exitCode: 2);
-            Require(partial.GetProperty("warnings").GetArrayLength() > 0 &&
+            Require(partial.GetProperty("guide").GetString() == AgentGuideCatalog.IssueAndIntakeUri &&
+                partial.GetProperty("warnings").GetArrayLength() > 0 &&
                 Path.Exists(Path.Combine(work, "partial-project", "资源", "broken.ogg")), "Core partial success warning or preserved original lost.");
             Ping(client);
         });
@@ -480,7 +511,8 @@ internal static class Task031McpTests
                 "Invalid pairing codes require a fixed, non-disclosing format hint.");
         }
         var offline = client.Call("bluebox_co_request", new { pairingCode = new string('b', 32) }, exitCode: 3);
-        Require(offline.GetProperty("data").GetProperty("code").GetString() == "desktop-offline",
+        Require(offline.GetProperty("guide").GetString() == AgentGuideCatalog.FailureAttributionUri &&
+            offline.GetProperty("data").GetProperty("code").GetString() == "desktop-offline",
             "An isolated CLI accepted a task without a desktop.");
 
         var offlineHx = client.Call("bluebox_co_invoke",

@@ -19,9 +19,9 @@ internal sealed class Task031McpClient : IDisposable
 
     internal static readonly string[] ToolNames =
     [
-        "bluebox_capabilities", "bluebox_db_query", "bluebox_rules_export", "bluebox_inspect", "bluebox_kirikiri_inspect", "bluebox_probe", "bluebox_scan",
+        "bluebox_capabilities", "bluebox_db_query", "bluebox_rules_export", "bluebox_inspect", "bluebox_kirikiri_inspect", "bluebox_pe", "bluebox_probe", "bluebox_scan",
         "bluebox_extract", "bluebox_decode", "bluebox_diagnose", "bluebox_organize", "bluebox_ingest",
-        "bluebox_patch", "bluebox_voice_align", "bluebox_rollback", "bluebox_workspace", "bluebox_local_engine_list", "bluebox_local_engine_preflight", "bluebox_local_engine_dry_run", "bluebox_local_engine_propose",
+        "bluebox_patch", "bluebox_voice_align", "bluebox_rollback", "bluebox_workspace", "bluebox_local_engine_list", "bluebox_local_engine_preflight", "bluebox_local_engine_dry_run", "bluebox_local_engine_verify_oracle", "bluebox_local_engine_propose",
         "bluebox_local_engine_withdraw", "bluebox_issue_proposal_prepare", "bluebox_issue_proposal_submit",
         "bluebox_issue_proposal_list", "bluebox_issue_proposal_show", "bluebox_issue_proposal_revise",
         "bluebox_tool_search", "bluebox_tool_list", "bluebox_tool_get", "bluebox_tool_manage", "bluebox_compatibility_search",
@@ -30,8 +30,7 @@ internal sealed class Task031McpClient : IDisposable
 
     internal static readonly string[] ResourceUris =
     [
-        "bluebox://skill/SKILL.md", "bluebox://skill/references/organize_rules.md",
-        "bluebox://skill/references/project_schema.md", "bluebox://skill/examples/workflows.md",
+        "bluebox://skill/SKILL.md", .. AgentGuideCatalog.AllReferenceUris, "bluebox://skill/examples/workflows.md",
         "bluebox://capabilities", "bluebox://rules/effective", "bluebox://workspace"
     ];
 

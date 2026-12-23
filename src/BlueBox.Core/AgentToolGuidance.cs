@@ -9,6 +9,8 @@ internal static partial class AgentToolGuidance
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public object? ManifestExample { get; init; }
         public ToolAction? Action { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? Guide { get; init; }
     }
 
     private static Hint Suggest(string source, string reason, string tool, string next, string query,
@@ -46,7 +48,8 @@ internal static partial class AgentToolGuidance
         }
         return new(source, stage, reason, tool, next, blind ? "official" : "available", cli,
             new { name = AgentMcpCatalog.ToolName("tool-library search"), arguments }, entrance,
-            overlay == null ? null : "pe-overlay", overlay?.OverlayOffset, overlay?.OverlayBytes);
+            overlay == null ? null : "pe-overlay", overlay?.OverlayOffset, overlay?.OverlayBytes)
+            { Guide = AgentGuideCatalog.ForHint(reason, tool) };
     }
 
     internal static Hint[] ForScan(ScanResult scan, IReadOnlyList<GameCandidate> games,

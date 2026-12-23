@@ -70,9 +70,9 @@ internal static class AudioProof
         return format ? "WAV 在头部检查范围内缺少有效的 data 区块。" : "WAV 在头部检查范围内缺少有效的 fmt 区块。";
     }
 
-    internal static bool CompletePcm(Stream stream, CancellationToken token) => PcmFailure(stream, token) == null;
+    internal static bool CompletePcm(Stream stream, CancellationToken token) => WaveFailure(stream, token, allowImaAdpcm: false) == null;
 
-    private static string? PcmFailure(Stream stream, CancellationToken token)
+    private static string? WaveFailure(Stream stream, CancellationToken token, bool allowImaAdpcm)
     {
         Span<byte> info = stackalloc byte[16];
         stream.Position = 0;
@@ -82,6 +82,10 @@ internal static class AudioProof
             return "WAV 的 RIFF 声明长度与实际文件长度不符。";
 
         int align = 0;
+        int channels = 0, imaSamplesPerBlock = 0;
+        long imaCapacity = 0, imaLastBlockSamples = 0;
+        uint? factSamples = null;
+        bool factSeen = false, factInvalid = false;
         bool samples = false;
         while (stream.Position < stream.Length)
         {
@@ -96,27 +100,93 @@ internal static class AudioProof
                 if (align != 0) return "WAV 包含重复的 fmt 区块。";
                 if (length < 16 || !TryReadExactly(stream, info)) return "WAV fmt 区块截断或短于 16 字节。";
                 int type = BinaryPrimitives.ReadUInt16LittleEndian(info);
-                int channels = BinaryPrimitives.ReadUInt16LittleEndian(info[2..]);
+                channels = BinaryPrimitives.ReadUInt16LittleEndian(info[2..]);
                 int bits = BinaryPrimitives.ReadUInt16LittleEndian(info[14..]);
                 uint rate = BinaryPrimitives.ReadUInt32LittleEndian(info[4..]);
                 align = BinaryPrimitives.ReadUInt16LittleEndian(info[12..]);
-                if (type is not (1 or 3) || channels == 0 || rate == 0 || bits is not (8 or 16 or 24 or 32 or 64) ||
-                    (type == 3 && bits is not (32 or 64)))
-                    return "WAV fmt 区块的 PCM 编码、声道、采样率或位深无效。";
-                if (align != channels * (bits / 8) || (long)rate * align != BinaryPrimitives.ReadUInt32LittleEndian(info[8..]))
-                    return "WAV fmt 区块的采样对齐或字节率无效。";
+                uint byteRate = BinaryPrimitives.ReadUInt32LittleEndian(info[8..]);
+                if (type == 0x11 && allowImaAdpcm)
+                {
+                    if (channels is not (1 or 2) || rate == 0 || bits != 4 || align <= 4 * channels ||
+                        (align - 4 * channels) % (4 * channels) != 0 || length < 20 ||
+                        !TryReadExactly(stream, info[..4]))
+                        return "WAV IMA ADPCM 的 fmt 区块或块布局无效。";
+                    int extensionBytes = BinaryPrimitives.ReadUInt16LittleEndian(info);
+                    imaSamplesPerBlock = BinaryPrimitives.ReadUInt16LittleEndian(info[2..]);
+                    int expectedSamples = 1 + (align - 4 * channels) * 2 / channels;
+                    long rateNumerator = (long)rate * align;
+                    if (extensionBytes < 2 || length != 18 + extensionBytes ||
+                        imaSamplesPerBlock != expectedSamples || byteRate == 0 ||
+                        (byteRate != rateNumerator / imaSamplesPerBlock &&
+                         byteRate != (rateNumerator + imaSamplesPerBlock - 1) / imaSamplesPerBlock))
+                        return "WAV IMA ADPCM 的扩展格式、每块采样数或字节率无效。";
+                }
+                else
+                {
+                    if (type is not (1 or 3) || channels == 0 || rate == 0 || bits is not (8 or 16 or 24 or 32 or 64) ||
+                        (type == 3 && bits is not (32 or 64)))
+                        return "WAV fmt 区块的 PCM 编码、声道、采样率或位深无效。";
+                    if (align != channels * (bits / 8) || (long)rate * align != byteRate)
+                        return "WAV fmt 区块的采样对齐或字节率无效。";
+                }
+            }
+            else if (info.StartsWith("fact"u8) && allowImaAdpcm)
+            {
+                if (factSeen) factInvalid = true;
+                factSeen = true;
+                if (length >= 4 && TryReadExactly(stream, info[..4]))
+                    factSamples = BinaryPrimitives.ReadUInt32LittleEndian(info);
+                else factInvalid = true;
             }
             else if (info.StartsWith("data"u8))
             {
                 if (align == 0) return "WAV data 区块之前缺少有效的 fmt 区块。";
                 if (length == 0) return "WAV data 区块为空。";
-                if (length % align != 0) return "WAV data 区块未按完整采样帧对齐。";
+                if (imaSamplesPerBlock == 0)
+                {
+                    if (length % align != 0) return "WAV data 区块未按完整采样帧对齐。";
+                }
+                else
+                {
+                    if (samples || !ImaBlocks(stream, length, align, channels, token, out imaCapacity, out imaLastBlockSamples))
+                        return "WAV IMA ADPCM 块头、数据对齐或编码索引无效。";
+                }
                 samples = true;
             }
             stream.Position = end;
         }
         if (align == 0) return "WAV 缺少 fmt 区块。";
+        if (imaSamplesPerBlock != 0 && (factInvalid || factSamples == null ||
+            factSamples <= imaCapacity - imaLastBlockSamples || factSamples > imaCapacity))
+            return "WAV IMA ADPCM fact 采样数与数据块不一致。";
         return samples ? null : "WAV 缺少 data 区块。";
+    }
+
+    private static bool ImaBlocks(Stream stream, long length, int align, int channels,
+        CancellationToken token, out long capacity, out long lastBlockSamples)
+    {
+        capacity = lastBlockSamples = 0;
+        int headerBytes = 4 * channels;
+        Span<byte> headers = stackalloc byte[8];
+        for (long remaining = length; remaining > 0;)
+        {
+            token.ThrowIfCancellationRequested();
+            int blockBytes = (int)Math.Min(align, remaining);
+            int encoded = blockBytes - headerBytes;
+            if (encoded < 0 || (channels == 2 && encoded % 8 != 0) ||
+                !TryReadExactly(stream, headers[..headerBytes]))
+                return false;
+            for (int channel = 0; channel < channels; channel++)
+                if (headers[channel * 4 + 2] > 88 || headers[channel * 4 + 3] != 0)
+                    return false;
+            // Every 4-bit nibble code is valid. Stereo stores 4-byte groups
+            // alternating by channel. The final short block may have fewer frames.
+            lastBlockSamples = 1L + 2L * encoded / channels;
+            capacity += lastBlockSamples;
+            stream.Position += encoded;
+            remaining -= blockBytes;
+        }
+        return true;
     }
 
     private static string WaveChunkName(ReadOnlySpan<byte> header)
@@ -140,7 +210,7 @@ internal static class AudioProof
         stream.Position = 0;
         if (!magic.SequenceEqual("OggS"u8))
         {
-            failureReason = PcmFailure(stream, token);
+            failureReason = WaveFailure(stream, token, allowImaAdpcm: true);
             if (failureReason != null) return null;
             stream.Position = 0;
             return SafeFiles.HashStream(stream, token);

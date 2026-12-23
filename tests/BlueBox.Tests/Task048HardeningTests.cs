@@ -109,6 +109,29 @@ internal static class Task048HardeningTests
             }
         });
 
+        test("TASK-048 co-trace publication rejects unsafe switches and partial removal", () =>
+        {
+            string home = Fixture(root);
+            string script = RepositoryFile("scripts","PublishRelease.ps1");
+            string output = Path.Combine(home,"unwritten");
+            void Fail(string expected, params string[] args)
+            {
+                using var process = StartPowerShell(script,args);
+                try
+                {
+                    var stdout = process.StandardOutput.ReadToEndAsync();
+                    var stderr = process.StandardError.ReadToEndAsync();
+                    Check(process.WaitForExit((int)ProcessTimeout.TotalMilliseconds),"Trace preflight timeout.");
+                    Check(process.ExitCode != 0 && (stdout.GetAwaiter().GetResult()+stderr.GetAwaiter().GetResult())
+                        .Contains(expected,StringComparison.OrdinalIgnoreCase),"Trace preflight did not reject the supplied options.");
+                }
+                finally { Stop(process); }
+            }
+            Fail("SkipOptionalTools requires PortableOnly", "-SkipOptionalTools");
+            Fail("Remove the three co-trace files together", "-PortableOnly","-SkipOptionalTools","-Version","1.2.2-rc.1",
+                "-SourceRevisionId","08128fe","-OutputDir",output,"-RemovedFiles","tools/co-trace/source.json");
+            Check(!Directory.Exists(output),"Failed preflight created output.");
+        });
         test("TASK-048 发布入口早期拒绝正式基线以下、晚于发行版及不可达的精简包", () =>
         {
             string home = Fixture(root);

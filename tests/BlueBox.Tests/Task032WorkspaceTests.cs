@@ -186,10 +186,10 @@ internal static class Task032WorkspaceTests
             client.Initialize();
             var tools = client.Request("tools/list").GetProperty("result").GetProperty("tools");
             var resources = client.Request("resources/list").GetProperty("result").GetProperty("resources");
-            Require(tools.GetArrayLength() == Task031McpClient.ToolNames.Length && resources.GetArrayLength() == 7, "MCP workspace additions were not advertised.");
+            Require(tools.GetArrayLength() == Task031McpClient.ToolNames.Length && resources.GetArrayLength() == Task031McpClient.ResourceUris.Length, "MCP workspace additions were not advertised.");
             var capabilities = client.Call("bluebox_capabilities").GetProperty("data");
             var operations = capabilities.GetProperty("operations");
-            Require(operations.GetArrayLength() == 36 && operations.EnumerateArray().Any(value => value.GetString() == "workspace") &&
+            Require(operations.GetArrayLength() == 38 && operations.EnumerateArray().Any(value => value.GetString() == "workspace") &&
                 operations.EnumerateArray().Any(value => value.GetString() == "kirikiri inspect"),
                 "Capabilities did not advertise the CLI workspace and Kirikiri inventory operations.");
             var mcp = capabilities.GetProperty("mcp");

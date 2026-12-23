@@ -39,7 +39,9 @@ internal static class Task046UiAndSingleInstanceTests
         // Determine the expected channel from the test build, independently of the product binaries.
         string expectedVersion = typeof(Task046UiAndSingleInstanceTests).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+', 2)[0];
-        string expectedChannel = AppSemanticVersion.Parse(expectedVersion).IsPrerelease ? "预发布" : "正式版";
+        string expectedChannel = expectedVersion.Contains("-snapshot", StringComparison.OrdinalIgnoreCase)
+            ? "快照版"
+            : AppSemanticVersion.Parse(expectedVersion).IsPrerelease ? "预发布" : "正式版";
         test($"TASK-047 {expectedChannel}项目清单默认采用当前程序集版本", () =>
         {
             string? assemblyVersion = typeof(AppUpdateService).Assembly
@@ -47,7 +49,7 @@ internal static class Task046UiAndSingleInstanceTests
             string version = AppUpdateService.CurrentVersion;
             string projectVersion = new ProjectDocument().AppVersion;
             Check(AppSemanticVersion.TryParse(assemblyVersion, out var release) && assemblyVersion == expectedVersion &&
-                release.IsPrerelease == (expectedChannel == "预发布") &&
+                release.IsPrerelease == (expectedChannel != "正式版") &&
                 release.CompareTo(AppSemanticVersion.Parse("1.0.0")) >= 0 && version == assemblyVersion && projectVersion == version,
                 $"程序集、发行版和项目清单应采用相同的{expectedChannel}版本，实际为 {assemblyVersion} / {version} / {projectVersion}。");
         });
@@ -178,6 +180,31 @@ internal static class Task046UiAndSingleInstanceTests
 
             using var recovered = new SingleInstanceGuard(abandonedMutex, checkExistingBlueBoxWindows: false);
             Check(recovered.TryAcquire(TimeSpan.FromMilliseconds(200)), "前一个实例异常退出留下遗弃互斥锁后，新实例未能接管。");
+        });
+
+        test("TASK-047 WPF 软件更新页支持保存与回显预发布更新开关", () =>
+        {
+            string home = Directory.CreateDirectory(Path.Combine(root, "task047-prerelease-toggle")).FullName;
+            string settingsPath = Path.Combine(home, "Data", "settings.json");
+            var window = new MainWindow(true, settingsPath) { ShowActivated = false, ShowInTaskbar = false };
+            try
+            {
+                var box = RequireElement<CheckBox>(window, "UpdateAllowPrereleaseBox");
+                var save = RequireElement<Button>(window, "UpdateSavePrefsButton");
+                Check(box.IsChecked == false, "默认应关闭预发布/快照更新。");
+                box.IsChecked = true;
+                Click(save);
+                Check(new UserSettingsStore(settingsPath).Read().AllowPrereleaseUpdates, "预发布更新开关未持久化到 settings.json。");
+            }
+            finally { window.Close(); }
+
+            var reopened = new MainWindow(true, settingsPath) { ShowActivated = false, ShowInTaskbar = false };
+            try
+            {
+                var box = RequireElement<CheckBox>(reopened, "UpdateAllowPrereleaseBox");
+                Check(box.IsChecked == true, "重启后未正确回显已开启的预发布更新开关。");
+            }
+            finally { reopened.Close(); }
         });
     }
 

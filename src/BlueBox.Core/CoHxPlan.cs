@@ -132,7 +132,7 @@ internal sealed record CoHxTarget(string PackageId, string Path, string Sha256, 
 {
     internal CoPackageProof? Proof { get; init; }
     internal bool Verify(FileStream stream, CancellationToken token) =>
-        Proof?.Verify(stream, Sha256, token) ?? SafeFiles.HashStream(stream, token) == Sha256;
+        Proof?.Verify(stream, Sha256, token) ?? SafeFiles.HashStream(stream, token).Equals(Sha256, StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed record CoHxRejectedMember(string Archive, int OuterIndex, string Status,

@@ -4,7 +4,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <Deterministic>true</Deterministic>
-    <Version>1.2.1</Version>
+    <Version>1.2.2</Version>
     <Authors>BlueBox project</Authors>
   </PropertyGroup>
 </Project>

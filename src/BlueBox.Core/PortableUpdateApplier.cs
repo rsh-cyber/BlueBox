@@ -363,6 +363,10 @@ public static class PortableUpdateApplier
     {
         UpdateInstallPathPolicy.ValidateWorkerPair(payloadPaths);
         UpdateInstallPathPolicy.ValidateWorkerPair(deletions.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        UpdateInstallPathPolicy.ValidateTraceTriplet(payloadPaths);
+        UpdateInstallPathPolicy.ValidateTraceTriplet(deletions.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        UpdateInstallPathPolicy.ValidateEmuSet(payloadPaths);
+        UpdateInstallPathPolicy.ValidateEmuSet(deletions.ToHashSet(StringComparer.OrdinalIgnoreCase));
         var targets = new HashSet<string>(payloadPaths, StringComparer.OrdinalIgnoreCase);
         foreach (string deletion in deletions)
         {

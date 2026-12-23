@@ -416,7 +416,7 @@ internal static class TopicCEditionInventoryTests
         var hints = tool.GetProperty("annotations");
         var schema = tool.GetProperty("inputSchema");
         var properties = schema.GetProperty("properties");
-        Require(tools.GetArrayLength() == 37 && hints.GetProperty("readOnlyHint").GetBoolean() &&
+        Require(tools.GetArrayLength() == 39 && hints.GetProperty("readOnlyHint").GetBoolean() &&
             hints.GetProperty("idempotentHint").GetBoolean() && !hints.GetProperty("openWorldHint").GetBoolean() &&
             !hints.GetProperty("destructiveHint").GetBoolean(), "Invalid MCP catalog or read-only annotations.");
         Require(!schema.GetProperty("additionalProperties").GetBoolean() &&

@@ -16,7 +16,7 @@ internal sealed record CoWorkerLimits(int TimeoutMs = 5000, long MemoryBytes = 6
 internal sealed record CoWorkerResult(bool Ok, string Code, int Value = 0, string IsolationMode = "none",
     int ProcessId = 0, long Bytes = 0, int Files = 0, string? Detail = null);
 
-internal sealed partial class CoWorkerHost : ICoTaskExecutor, ICoHxExecutor, IDisposable
+internal sealed partial class CoWorkerHost : ICoTaskExecutor, ICoHxExecutor, ICoTraceExecutor, ICoEmuExecutor, IDisposable
 {
     private sealed record Reply(bool Ok, string Code, int Value);
     private static readonly JsonSerializerOptions RequestJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -45,14 +45,17 @@ internal sealed partial class CoWorkerHost : ICoTaskExecutor, ICoHxExecutor, IDi
 
     internal CoWorkerHost(string workerDir, string stagingRoot, string? approvedInput = null,
         CoWorkerLimits? limits = null, bool fixture = false, bool disableIsolation = false,
-        bool allowCoWorkerAppContainerProfile = false)
+        bool allowCoWorkerAppContainerProfile = false, string? traceDir = null, CoTraceLimits? traceLimits = null,
+        string? emuDir = null, CoEmuLimits? emuLimits = null)
     {
-        SetProfileConsent(allowCoWorkerAppContainerProfile);
         this.fixture = fixture;
         disabled = disableIsolation;
         this.limits = limits ?? new();
         root = stagingRoot;
         image = new CoWorkerImage(workerDir, fixture);
+        InitTraceHost(traceDir, traceLimits);
+        InitEmuHost(emuDir, emuLimits);
+        SetProfileConsent(allowCoWorkerAppContainerProfile);
         if (approvedInput != null)
         {
             input = CoWorkerImage.LocalPath(approvedInput);
@@ -65,13 +68,20 @@ internal sealed partial class CoWorkerHost : ICoTaskExecutor, ICoHxExecutor, IDi
         lock (consentGate)
         {
             if (disposed) return;
-            if (allowed) grant ??= new CancellationTokenSource();
+            if (allowed)
+            {
+                grant ??= new CancellationTokenSource();
+                traceHost?.SetProfileConsent(true);
+                emuHost?.SetProfileConsent(true);
+            }
             else Revoke();
         }
     }
 
     private void Revoke()
     {
+        traceHost?.SetProfileConsent(false);
+        emuHost?.SetProfileConsent(false);
         grant?.Cancel();
         grant?.Dispose();
         grant = null;
@@ -247,8 +257,11 @@ internal sealed partial class CoWorkerHost : ICoTaskExecutor, ICoHxExecutor, IDi
     {
         lock (consentGate)
         {
+            if (disposed) return;
             disposed = true;
             Revoke();
+            traceHost?.Dispose();
+            emuHost?.Dispose();
         }
     }
 }

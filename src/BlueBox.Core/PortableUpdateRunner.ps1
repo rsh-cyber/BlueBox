@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string] $PlanSha256,
     [switch] $RecoverOnly,
     [int] $RecoveryParentPid = 0,
@@ -29,6 +29,20 @@ $script:ManagedFolders = @('引擎库', '工具库', 'skill', 'licenses')
 $script:RequiredFiles = @('BlueBox.exe', 'BlueBox.dll', 'BlueBox.Core.dll')
 $script:ProtectedProgramFiles = $script:RequiredFiles + @('bluebox-cli.exe', 'bluebox-cli.dll', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll')
 $script:WorkerFiles = @('tools/co-worker/BlueBox.CoWorker.x86.exe', 'tools/co-worker/source.json')
+$script:TraceFiles = @('tools/co-trace/BlueBox.CoTrace.x86.exe', 'tools/co-trace/BlueBox.CoTrace.x64.exe', 'tools/co-trace/source.json')
+$script:EmuFiles = @(
+    'tools/co-emu/BlueBox.CoEmu.exe',
+    'tools/co-emu/source.json',
+    'tools/co-emu/licenses/AUTHORS.TXT',
+    'tools/co-emu/licenses/COPYING',
+    'tools/co-emu/licenses/COPYING.LGPL2',
+    'tools/co-emu/licenses/COPYING.LIB',
+    'tools/co-emu/licenses/COPYING_GLIB',
+    'tools/co-emu/licenses/CREDITS.TXT',
+    'tools/co-emu/licenses/LICENSE',
+    'tools/co-emu/licenses/QEMU-LICENSE',
+    'tools/co-emu/licenses/THIRD_PARTY_NOTICES.txt'
+)
 
 function Get-PlainKind([string] $Path) {
     if ($Path.StartsWith('\\?\') -or $Path.StartsWith('\\.\')) {
@@ -93,6 +107,21 @@ function Assert-InstallRelative([string] $Relative, [bool] $IsDirectory = $false
             (-not $IsDirectory -and $Relative -cnotin $script:WorkerFiles)) {
             throw "共解辅助程序目录包含未知文件或路径：$Relative"
         }
+    }
+    if (Test-PathScope $Relative 'tools/co-trace') {
+        if (($IsDirectory -and $Relative -cne 'tools/co-trace') -or
+            (-not $IsDirectory -and $Relative -cnotin $script:TraceFiles)) {
+            throw "共解探针目录包含未知文件或路径：$Relative"
+        }
+    }
+    if (Test-PathScope $Relative 'tools/co-emu') {
+        if (($IsDirectory -and $Relative -cnotin @('tools/co-emu', 'tools/co-emu/licenses')) -or
+            (-not $IsDirectory -and $Relative -cnotin $script:EmuFiles)) {
+            throw "局部模拟组件目录包含未知文件或路径：$Relative"
+        }
+    }
+    if (Test-PathScope $Relative 'tools/plugins') {
+        throw "更新不能覆盖或删除受永久保护的扩展插件目录：$Relative"
     }
     if (Test-PathScope $Relative 'models') {
         if (-not $script:AllowedToolUpdates.Contains('e5') -or
@@ -333,6 +362,17 @@ function Read-Plan {
     }
     if (($deletions -contains $script:WorkerFiles[0]) -xor ($deletions -contains $script:WorkerFiles[1])) {
         throw '共解辅助程序与来源清单必须成对删除。'
+    }
+    $traceCount = @($script:TraceFiles | Where-Object { $plan.files.path -ccontains $_ }).Count
+    $traceDeleteCount = @($script:TraceFiles | Where-Object { $deletions -ccontains $_ }).Count
+    if ($traceCount -notin 0,3 -or $traceDeleteCount -notin 0,3) {
+        throw '共解探针程序与来源清单必须成套更新或删除。'
+    }
+    $emuCount = @($script:EmuFiles | Where-Object { $plan.files.path -ccontains $_ }).Count
+    $emuDeleteCount = @($script:EmuFiles | Where-Object { $deletions -ccontains $_ }).Count
+    if (($emuCount -ne 0 -and $emuCount -ne $script:EmuFiles.Length) -or
+        ($emuDeleteCount -ne 0 -and $emuDeleteCount -ne $script:EmuFiles.Length)) {
+        throw '局部模拟组件、来源清单与全部许可文件必须成套更新或删除。'
     }
     return $plan
 }

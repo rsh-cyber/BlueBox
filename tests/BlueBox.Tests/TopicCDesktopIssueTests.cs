@@ -15,6 +15,72 @@ internal static partial class TopicCDesktopTests
         foreach (string scenario in new[] { "protected", "uncertain", "project", "library", "stopped" })
             test($"TASK-107 WPF {scenario} feedback creates a private editable draft without sending",
                 () => CheckIssue(root, scenario));
+        test("WPF generic normal-route project feedback blocks untouched boilerplate and records sanitized mode and resources",
+            () => CheckGenericProjectFeedbackGuard(root));
+    }
+
+    private static void CheckGenericProjectFeedbackGuard(string root)
+    {
+        string home = Path.Combine(root, "task107-issues", "generic-unrecorded");
+        string settings = Path.Combine(Directory.CreateDirectory(Path.Combine(home, "Data")).FullName, "settings.json");
+        DataJson.Save(settings, new { autoCompose = false, recent = Array.Empty<object>() });
+        var folder = Directory.CreateDirectory(Path.Combine(home, "imported-project")).FullName;
+        var source = Directory.CreateDirectory(Path.Combine(home, "PrivateSource")).FullName;
+        DataJson.Save(Path.Combine(folder, "bluebox.project.json"), new ProjectDocument
+        {
+            Title = "PrivateGame", ProjectId = "proj-unrecorded", Engine = "UnknownCustomEngine",
+            SourceRoot = source, Status = "已完成", AssetCount = 3, DialogueCount = 0,
+            CoExtraction = new CoExtractionInfo { Origin = "ingest" }
+        });
+        var rawDir = Directory.CreateDirectory(Path.Combine(folder, "raw")).FullName;
+        string p1 = Path.Combine(rawDir, "001.png"), p2 = Path.Combine(rawDir, "002.png"), p3 = Path.Combine(rawDir, "raw.bin");
+        File.WriteAllBytes(p1, [0x89, 0x50, 0x4E, 0x47]);
+        File.WriteAllBytes(p2, [0x89, 0x50, 0x4E, 0x47]);
+        File.WriteAllBytes(p3, [1, 2, 3, 4]);
+        File.WriteAllLines(Path.Combine(folder, "assets.jsonl"), new[]
+        {
+            new AssetRecord { Id = "a1", Name = "001.png", Kind = "image", Category = "背景", RawPath = p1 },
+            new AssetRecord { Id = "a2", Name = "002.png", Kind = "image", Category = "CG", RawPath = p2 },
+            new AssetRecord { Id = "a3", Name = "raw.bin", Kind = "other", Category = "待解码资源", RawPath = p3 }
+        }.Select(a => JsonSerializer.Serialize(a, DataJson.LineOptions)));
+        var store = new IssueProposalStore(home);
+        var window = new MainWindow(false, settings);
+        try
+        {
+            window.Show();
+            Pump(window.ShowCoExtractionAsync());
+            Pump(window.OpenProjectAsync(folder));
+            Pump(window.ShowCoExtractionAsync(preferProject: true));
+            bool blockedEmpty = false, savedAfterEdit = false;
+            window.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
+            {
+                var editor = window.OwnedWindows.OfType<IssueProposalWindow>().SingleOrDefault();
+                if (editor == null) return;
+                Click(editor.SaveButton);
+                blockedEmpty = editor.SavedProposalId == null;
+                var map = (Dictionary<string, TextBox>)typeof(IssueProposalWindow)
+                    .GetField("fields", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(editor)!;
+                map["Title"].Text = "导入项目缺少脚本识别";
+                map["Actual"].Text = "仅导入 3 个文件，未识别剧本正文。";
+                map["Expected"].Text = "希望识别同目录下的脚本文案。";
+                map["ProposedChange"].Text = "核对外部入库后的项目诊断提示。";
+                Click(editor.SaveButton);
+                savedAfterEdit = editor.SavedProposalId != null;
+                if (!savedAfterEdit) editor.Close();
+            }));
+            Click(window.CoReportIssue);
+            var proposals = store.List();
+            Check(blockedEmpty && savedAfterEdit && proposals.Count == 1,
+                "Generic normal-route feedback must block empty boilerplate and save after user input.");
+            var facts = proposals[0].Evidence.Facts.ToDictionary(f => f.Name, f => f.Value);
+            Check(facts.GetValueOrDefault("mode") == "ingest" &&
+                facts.GetValueOrDefault("resources.images") == "2" &&
+                facts.GetValueOrDefault("resources.pendingDecode") == "1" &&
+                facts.GetValueOrDefault("coverage.state") == "unrecorded" &&
+                !facts.Values.Any(v => v.Contains("Private", StringComparison.OrdinalIgnoreCase)),
+                "Project feedback missing sanitized mode/resource breakdown or leaked private text.");
+        }
+        finally { window.Close(); }
     }
 
     private static void CheckIssue(string root, string scenario)

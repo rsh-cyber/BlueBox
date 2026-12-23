@@ -18,9 +18,19 @@ public sealed partial class AgentCommands(string portableRoot)
     public ToolLibrary Tools => new(portableRoot);
 
     public const int MaxLocalEngineDryRunSamples = 32;
+    public const int MaxLocalEngineOracleCases = LocalEngineOracleVerifier.MaxCases;
+    public static string[] FormatKinds => [.. AgentFormatDb.ValidKinds];
+    public static string[] FormatCapabilities => [.. AgentFormatDb.ValidCapabilities];
 
     public AgentResult DryRunLocalEngine(string sourcePackage, LocalEngineProposal proposal, int sampleLimit = 10,
         CancellationToken token = default) => LocalEngineDryRun.Run(sourcePackage, proposal, sampleLimit, token);
+
+    public AgentResult VerifyOracleLocalEngine(string sourcePackage, DeclarativeArchiveSpec spec,
+        LocalEngineOracleCase[] cases, CancellationToken token = default) =>
+        LocalEngineOracleVerifier.Verify(sourcePackage, spec, cases, token);
+
+    public static void ValidateOracleCasesContract(LocalEngineOracleCase[] cases) =>
+        _ = LocalEngineOracleVerifier.ValidateCasesContract(cases);
 
     public AgentResult Capabilities() => Capabilities(summary: false);
     public AgentResult Capabilities(bool summary) => AgentFormatDb.Capabilities(portableRoot, summary);
@@ -28,6 +38,9 @@ public sealed partial class AgentCommands(string portableRoot)
         Query(engine, extension, magic, stats, CancellationToken.None);
     public AgentResult Query(string? engine, string? extension, string? magic, bool stats, CancellationToken token) =>
         AgentFormatDb.Query(portableRoot, engine, extension, magic, stats, token);
+    public AgentResult Query(string? engine, string? extension, string? magic, bool stats, string? kind, string? capability,
+        CancellationToken token = default) =>
+        AgentFormatDb.Query(portableRoot, engine, extension, magic, stats, kind, capability, token);
     public AgentResult Rules(string? rulesPath = null, string? projectPath = null) =>
         AgentRulesExport.Export(OrganizeRules.Load(portableRoot,
             projectPath == null ? null : AgentPaths.Input(projectPath, directory: true), rulesPath));

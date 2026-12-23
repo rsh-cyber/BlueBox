@@ -53,6 +53,7 @@
   <ItemGroup><EmbeddedResource Include="Profiles/Xp3Classic.json" LogicalName="BlueBox.Xp3Classic"/></ItemGroup>
 <ItemGroup>
   <PackageReference Include="NVorbis" Version="0.10.5"/>
+  <PackageReference Include="Iced" Version="1.22.0"/>
   <PackageReference Include="ZstdSharp.Port" Version="0.9.1"/>
   <InternalsVisibleTo Include="BlueBox.Tests"/>
     <InternalsVisibleTo Include="BlueBox"/>
@@ -74,6 +75,7 @@
     <EmbeddedResource Include="../../vendor/fsb5-vorbis-setups/setup-packets.bin.gz" LogicalName="BlueBox.Fsb5VorbisSetups" WithCulture="false"/>
     <Content Include="../../vendor/fsb5-vorbis-setups/fsb5-vorbis-NOTICES.txt;../../vendor/fsb5-vorbis-setups/fsb5-vorbis-source.json" Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest"/>
     <Content Include="Licenses/bcdec.txt" Link="licenses/bcdec.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+    <Content Include="Licenses/iced-LICENSE.txt" Link="licenses/iced-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
     <Content Include="Licenses/garbro2.txt" Link="licenses/garbro2.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
   </ItemGroup>
 </Project>

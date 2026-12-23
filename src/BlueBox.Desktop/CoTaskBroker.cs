@@ -86,7 +86,7 @@ internal sealed class CoTaskBroker : IDisposable
         {
             if (shutdown.IsCancellationRequested) return false;
             if (client == null && command.ValidExtractionOptions() &&
-                command is { Action: "request", CallId: null, ToolId: null, PackageId: null, Limit: null }
+                command is { Action: "request", CallId: null, ToolId: null, PackageId: null, Limit: null, EmuRequest: null }
                 && (command.TaskId == null || command.TaskId == policy.TaskId))
                 client = (request.ProcessId, id);
             return client == (request.ProcessId, id);

@@ -30,8 +30,8 @@ internal static partial class TopicCDesktopTests
             Pump(window.ScanFolderAsync(source));
             Pump(window.ShowCoExtractionAsync());
             CheckBrief(window, sandbox: true);
-            Check(window.CoRouteHint.Text.Contains("异常文件或多项启动程序") &&
-                window.CoRouteHint.Text.Contains("自由尝试") && !window.CoGoRegularExtract.IsVisible &&
+            Check(window.CoRouteHint.Text.Contains("额外文件或多个主程序") &&
+                window.CoRouteHint.Text.Contains("启动加密沙箱共解") && !window.CoGoRegularExtract.IsVisible &&
                 window.CoExtractTechnicalTarget.Text.Contains("bootstrap-layout-verified"),
                 "Static warnings obscured the available sandbox or were omitted from its recommendation.");
 

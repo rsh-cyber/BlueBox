@@ -118,6 +118,61 @@ internal static class Task042MemoryTests
             Require(AudioProof.MediaDigest(valid, default) == Digest(wave), "完整 PCM 的指纹与来源不符。");
         });
 
+        test("TASK-131 WAV IMA ADPCM blocks, partial endings, fact counts and strict PCM boundary", () =>
+        {
+            // Independent RIFF fixtures include one complete block and one shorter
+            // final block; the fact count excludes one padded sample frame.
+            foreach (int channels in new[] { 1, 2 })
+            {
+                int align = channels == 1 ? 16 : 24;
+                int tail = channels == 1 ? 6 : 16;
+                int samplesPerBlock = 1 + 2 * (align - 4 * channels) / channels;
+                int factSamples = samplesPerBlock + 2 * (tail - 4 * channels) / channels;
+                byte[] wave = new byte[60 + align + tail];
+                "RIFF"u8.CopyTo(wave);
+                Put32(4, wave.Length - 8);
+                "WAVEfmt "u8.CopyTo(wave.AsSpan(8));
+                Put32(16, 20);
+                Put16(20, 0x11);
+                Put16(22, channels);
+                Put32(24, 8000);
+                Put32(28, 8000 * align / samplesPerBlock);
+                Put16(32, align);
+                Put16(34, 4);
+                Put16(36, 2);
+                Put16(38, samplesPerBlock);
+                "fact"u8.CopyTo(wave.AsSpan(40));
+                Put32(44, 4);
+                Put32(48, factSamples);
+                "data"u8.CopyTo(wave.AsSpan(52));
+                Put32(56, align + tail);
+                wave[60 + 4 * channels] = 0xAB;
+                wave[60 + align + 4 * channels] = 0x21;
+                using (var valid = new MemoryStream(wave))
+                    Require(AudioProof.MediaDigest(valid, default) == Digest(wave) &&
+                        ScriptAudioProof.VerifiedDigest(valid, default, out string? extension) == Digest(wave) && extension == ".wav" &&
+                        !AudioProof.CompletePcm(valid, default), "合法 IMA ADPCM 音轨未保留指纹或混入 PCM 路径。");
+
+                foreach (var (offset, value) in new[]
+                {
+                    (62, (byte)89), (60 + align + 3, (byte)1), (38, (byte)0),
+                    (48, (byte)1), (48, (byte)255), (40, (byte)'x')
+                })
+                {
+                    byte[] invalid = (byte[])wave.Clone();
+                    invalid[offset] = value;
+                    using var stream = new MemoryStream(invalid);
+                    Require(AudioProof.MediaDigest(stream, default, out var reason) == null && reason != null,
+                        "损坏的 IMA ADPCM 块头、fact 或格式被当作有效音轨。");
+                }
+                using var truncated = new MemoryStream(wave[..^1]);
+                Require(AudioProof.MediaDigest(truncated, default) == null, "截断 IMA ADPCM RIFF 通过验真。");
+
+                void Put16(int offset, int value) => BinaryPrimitives.WriteUInt16LittleEndian(wave.AsSpan(offset), (ushort)value);
+                void Put32(int offset, int value) => BinaryPrimitives.WriteUInt32LittleEndian(wave.AsSpan(offset), (uint)value);
+            }
+        });
+
         test("TASK-042 试听校验完整 MP3/WMA 并拒绝截断，单次分配低于媒体长度", () =>
         {
             var project = Project(work, "audio");

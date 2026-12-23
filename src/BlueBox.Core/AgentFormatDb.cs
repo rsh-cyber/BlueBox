@@ -12,7 +12,10 @@ internal static partial class AgentFormatDb
     }
     private sealed record PublicSignature(SignaturePart[] Parts);
     private sealed record FormatInfo(string Id, string Name, string Kind, string[] EngineIds, string[] Extensions,
-        PublicSignature[] Signatures, string[] Operations, string? Notes, string? DecodeFormat = null);
+        PublicSignature[] Signatures, string[] Operations, string? Notes, string? DecodeFormat = null,
+        [property: JsonIgnore] bool IsBuiltinPrimary = true,
+        [property: JsonIgnore] string? CatalogOwner = null,
+        [property: JsonIgnore] string? CatalogTag = null);
     private sealed record DecoderInfo(string Id, string Format);
 
     private static readonly string[] Discover = ["inspect", "scan"];
@@ -37,8 +40,8 @@ internal static partial class AgentFormatDb
         value is { Length: > 0 and <= 64 } && !value.Contains('.') && FeedbackIdentifiers.Value.Contains(value)
             ? value : null;
     private static readonly string[] CliOperations =
-        ["capabilities", "db query", "inspect", "kirikiri inspect", "probe", "scan", "extract", "decode", "diagnose", "organize", "rules export", "ingest", "patch", "voice-align", "rollback", "workspace",
-         "local-engine list", "local-engine preflight", "local-engine dry-run", "local-engine propose", "local-engine confirm", "local-engine reject", "local-engine delete",
+        ["capabilities", "db query", "inspect", "kirikiri inspect", "pe", "probe", "scan", "extract", "decode", "diagnose", "organize", "rules export", "ingest", "patch", "voice-align", "rollback", "workspace",
+         "local-engine list", "local-engine preflight", "local-engine dry-run", "local-engine verify-oracle", "local-engine propose", "local-engine confirm", "local-engine reject", "local-engine delete",
          "local-engine withdraw", "local-engine rollback", "project register",
          "issue-proposal prepare", "issue-proposal submit", "issue-proposal list", "issue-proposal show", "issue-proposal revise",
          "tool-library search", "tool-library list", "tool-library get", "tool-library manage", "compatibility search"];
@@ -48,6 +51,8 @@ internal static partial class AgentFormatDb
     internal static AgentResult Capabilities(string portableRoot, bool summary)
     {
         var formats = Formats.Value;
+        var projected = ProjectFormats(portableRoot);
+        var formatMatrix = BuildMatrixSummary(projected, "all");
         var profiles = Xp3CxCatalog.PublicCounts(portableRoot);
         string modelFolder = SafeFiles.Child(BlindRoundPaths.Current?.Package ?? portableRoot, "models/e5");
         string version = new ProjectDocument().AppVersion;
@@ -133,6 +138,16 @@ internal static partial class AgentFormatDb
                 File.Exists(Path.Combine(modelFolder, "tokenizer.json")),
             VerifyFingerprintsOnUse = true, DefaultEnabled = true, OptOut = "--no-semantic",
         };
+        var pluginSummaries = BlindRoundPaths.Current != null
+            ? Array.Empty<PluginCapabilitySummary>()
+            : PluginInstaller.ReadCapabilitySummaries(portableRoot);
+        var plugins = new
+        {
+            SchemaVersion = 1,
+            DisabledInBlindMode = BlindRoundPaths.Current != null,
+            ProbeOnEnable = true,
+            Installed = pluginSummaries
+        };
         var archives = formats.Where(row => row.Kind == "archive").Select(row => row.Id).ToArray();
         var scriptParsers = formats.Where(row => row.Kind == "script" && row.Operations.Contains("parse-text"))
             .Select(row => row.Id).ToArray();
@@ -159,12 +174,14 @@ internal static partial class AgentFormatDb
                 InferenceMode = "rules",
                 StrategyModel = strategyModel,
                 Embedding = embedding,
+                Plugins = plugins,
                 Counts = new
                 {
                     Engines = Engines.Value.Length, Formats = formats.Length, Archives = archives.Length,
                     Decoders = decoders.Length, ScriptParsers = scriptParsers.Length, ReaderPlans = ReaderPlanIds.Length,
                     Operations = CliOperations.Length, McpTools = AgentMcpCatalog.Commands.Count
                 },
+                FormatMatrix = formatMatrix,
                 Profiles = profiles,
                 Mcp = new { Tools = AgentMcpCatalog.Commands.Select(AgentMcpCatalog.ToolName) }
             }, profiles);
@@ -177,8 +194,10 @@ internal static partial class AgentFormatDb
             InferenceMode = "rules",
             StrategyModel = strategyModel,
             Embedding = embedding,
+            Plugins = plugins,
+            FormatMatrix = formatMatrix,
             Engines = Engines.Value,
-            Formats = formats,
+            Formats = projected,
             Archives = archives,
             Decoders = decoders,
             ScriptParsers = scriptParsers,
@@ -232,9 +251,13 @@ internal static partial class AgentFormatDb
     }
 
     internal static AgentResult Query(string portableRoot, string? engine, string? ext, string? magic, bool stats,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        Query(portableRoot, engine, ext, magic, stats, kind: null, capability: null, token);
+
+    internal static AgentResult Query(string portableRoot, string? engine, string? ext, string? magic, bool stats,
+        string? kind, string? capability, CancellationToken token = default)
     {
-        var formats = Formats.Value;
+        var allFormats = ProjectFormats(portableRoot);
         var warnings = new List<string>();
         var local = LocalEngineFallback.ReadLibrary(portableRoot, warnings.Add, token);
         string? selectedEngine = engine == null ? null :
@@ -243,37 +266,50 @@ internal static partial class AgentFormatDb
             ?? throw new ArgumentException("--engine 需要已登记的引擎 ID，可通过 capabilities 查询。");
         string? extension = ext == null ? null : NormalizeExtension(ext);
         byte[]? prefix = magic == null ? null : ParseMagic(magic);
-        var matching = formats.Where(row =>
+        string? selectedKind = kind == null ? null : NormalizeKind(kind);
+        string? selectedCapability = capability == null ? null : NormalizeCapability(capability);
+        var matching = allFormats.Where(row =>
             (selectedEngine == null || row.EngineIds.Contains(selectedEngine, StringComparer.Ordinal)) &&
             (extension == null || row.Extensions.Contains(extension, StringComparer.Ordinal)) &&
-            (prefix == null || row.Signatures.Any(signature => Matches(prefix, signature, complete: false)))).ToArray();
-        bool summarize = stats || (selectedEngine == null && extension == null && prefix == null);
+            (prefix == null || row.Signatures.Any(signature => Matches(prefix, signature, complete: false))) &&
+            (selectedKind == null || row.Kind.Equals(selectedKind, StringComparison.Ordinal)) &&
+            (selectedCapability == null || MatchesCapability(row.Capabilities, selectedCapability))).ToArray();
+        bool summarize = stats || (selectedEngine == null && extension == null && prefix == null &&
+            selectedKind == null && selectedCapability == null);
         Xp3CxCatalog.Counts? profiles = summarize ? Xp3CxCatalog.PublicCounts(portableRoot) : null;
         return WithProfileWarnings(new
         {
-            Filters = new { Engine = selectedEngine, Ext = extension, Magic = prefix == null ? null : Convert.ToHexString(prefix) },
+            Filters = new
+            {
+                Engine = selectedEngine, Ext = extension, Magic = prefix == null ? null : Convert.ToHexString(prefix),
+                Kind = selectedKind, Capability = selectedCapability, LocalEngineKindFilterApplied = false
+            },
             Formats = matching,
             LocalEngines = local.Where(row =>
                 (selectedEngine == null || row.EngineId.Equals(selectedEngine, StringComparison.OrdinalIgnoreCase)) &&
                 (extension == null || row.Extensions.Contains(extension, StringComparer.OrdinalIgnoreCase)) &&
                 (prefix == null || (row.MagicAnchor is null or "head") && row.MagicHex is { Length: > 0 } hex &&
-                    Matches(prefix, new PublicSignature([new SignaturePart(row.MagicOffset, hex)]), complete: false)))
+                    Matches(prefix, new PublicSignature([new SignaturePart(row.MagicOffset, hex)]), complete: false)) &&
+                MatchesLocalEngineCapability(row, selectedCapability))
                 .Select(row => new
                 {
                     row.Id, row.LineageId, row.Revision, row.Name, row.EngineId, row.ExecutionKind, row.Extensions,
                     MagicAnchor = row.MagicAnchor ?? "head", row.MagicHex, row.MagicOffset,
-                    row.Summary, AlgorithmNotes = row.ExecutionKind == "ai-recipe" ? row.AlgorithmNotes : null, row.ConfirmedUtc
+                    row.Summary, AlgorithmNotes = row.ExecutionKind == "ai-recipe" ? row.AlgorithmNotes : null, row.ConfirmedUtc,
+                    Capabilities = BuildLocalEngineCapabilities(row)
                 }).ToArray(),
             Classification = AgentRulesExport.Categories(),
             Stats = !summarize ? null : new
             {
-                TotalFormats = formats.Length,
+                TotalFormats = allFormats.Length,
                 MatchedFormats = matching.Length,
                 TotalEngines = Engines.Value.Length,
-                TotalExtensions = formats.SelectMany(format => format.Extensions).Distinct(StringComparer.Ordinal).Count(),
+                TotalExtensions = allFormats.SelectMany(format => format.Extensions).Distinct(StringComparer.Ordinal).Count(),
                 CategoryCount = AgentRulesExport.Categories().Length,
                 ByKind = matching.GroupBy(format => format.Kind).OrderBy(group => group.Key, StringComparer.Ordinal)
                     .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal),
+                FormatMatrix = BuildMatrixSummary(allFormats, "all"),
+                MatchedMatrix = BuildMatrixSummary(matching, "matched"),
                 Profiles = profiles
             }
         }, profiles, warnings);
@@ -403,7 +439,9 @@ internal static partial class AgentFormatDb
                 formats[id] = primary with
                 {
                     EngineIds = Sorted(primary.EngineIds.Concat(Tokens("catalog-archives " + engine))),
-                    Operations = Sorted(primary.Operations.Concat(Extract))
+                    Operations = Sorted(primary.Operations.Concat(Extract)),
+                    CatalogOwner = primary.CatalogOwner ?? reader.Owner,
+                    CatalogTag = primary.CatalogTag ?? reader.Id
                 };
                 continue;
             }
@@ -434,7 +472,12 @@ internal static partial class AgentFormatDb
                 "protected" => Discover,
                 _ => Extract
             };
-            formats.Add(id, Format(id, reader.Name, reader.Kind, "catalog-archives " + engine, extensions, operations, signatures));
+            formats.Add(id, Format(id, reader.Name, reader.Kind, "catalog-archives " + engine, extensions, operations, signatures) with
+            {
+                IsBuiltinPrimary = false,
+                CatalogOwner = reader.Owner,
+                CatalogTag = reader.Id
+            });
         }
         return formats.Values.Select(row =>
         {

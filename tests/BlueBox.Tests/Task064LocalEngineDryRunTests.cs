@@ -454,7 +454,7 @@ internal static class Task064LocalEngineDryRunTests
                     invalid.GetProperty("code").GetInt32() == -32602, "MCP accepted a null proposal object.");
                 var caps = client.Call("bluebox_capabilities", new { summary = true }, contentLength: framed).GetProperty("data");
                 Require(caps.GetProperty("counts").GetProperty("mcpTools").GetInt32() == tools.Length &&
-                    caps.GetProperty("counts").GetProperty("operations").GetInt32() == 36 &&
+                    caps.GetProperty("counts").GetProperty("operations").GetInt32() == 38 &&
                     dataBefore.SequenceEqual(Snapshot(home)), "Capabilities drifted or the MCP tool wrote into the fixture directory.");
             });
     }

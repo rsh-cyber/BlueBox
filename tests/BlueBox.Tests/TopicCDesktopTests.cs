@@ -31,7 +31,7 @@ internal static partial class TopicCDesktopTests
     private static bool HasInternalLabels(string value) => Regex.IsMatch(value,
         @"SHA-256|[0-9a-f]{64}|pkg\d+|hx-(derive|extract|compose|audit|pipeline|bootstrap)|bootstrap\.dll|" +
         @"AppContainer|Job Object|Hxv4|mock-inspect|mock-verify|\becho\b|co-tasks|bluebox_co_finish|bluebox-cli\.exe|" +
-        @"skill[\\/]SKILL\.md|multilingual-e5-small-int8|compose-pimg|audit-scripts-voices|run-pipeline|simulation-only|宿主收尾",
+        @"skill[\\/]SKILL\.md|multilingual-e5-small-int8|compose-pimg|audit-scripts-voices|run-pipeline|simulation-only|宿主收尾|sandbox-io-trace|trace-only|trace-target|appcontainer-zero-cap",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static IEnumerable<string> VisibleLabels(DependencyObject parent)
@@ -78,10 +78,11 @@ internal static partial class TopicCDesktopTests
             if (brief.Length == 0 || !text.EndsWith(brief, StringComparison.Ordinal)) return;
             string heading = text[..^brief.Length];
             correct = heading.Contains("蓝匣") && heading.Contains("BlueBox") && heading.Contains("常规 AI 共解") &&
-                heading.Contains("无需配对码") && heading.Contains("隔离沙箱") && heading.Contains(ExpectedGuide) &&
-                heading.Contains("MCP") && heading.Contains("CLI") && heading.Contains("切换「加密沙箱共解」") &&
-                heading.Contains("自主判断") && heading.Contains("自由组合") &&
-                heading.Contains("个别异常包不要中断整作") && heading.Contains("如实汇总") &&
+                heading.Contains("无需配对码") && heading.Contains(ExpectedGuide) &&
+                heading.Contains("MCP") && heading.Contains("CLI") &&
+                (heading.Contains("切换「加密沙箱共解」") || heading.Contains("启动「只读沙箱探测」") || heading.Contains("结合沙箱探测进一步核查")) &&
+                heading.Contains("自主组合") &&
+                heading.Contains("个别异常封包不要中断整作") && heading.Contains("如实汇总") &&
                 !heading.Contains("bluebox_co_request");
         };
         Click(copy);
@@ -154,7 +155,7 @@ internal static partial class TopicCDesktopTests
             Pump(window.ScanFolderAsync(incomplete));
             Pump(window.ShowCoExtractionAsync());
             CheckBrief(window, unsupported: true);
-            Check(!window.CoGoRegularExtract.IsVisible && window.CoRouteHint.Text.Contains("尚未完全核实") &&
+            Check(!window.CoGoRegularExtract.IsVisible && window.CoRouteHint.Text.Contains("尚未完全确认") &&
                 window.CoRouteHint.Text.Contains("常规 AI 共解") &&
                 window.CoExtractTechnicalTarget.Text.Contains("incomplete-or-ambiguous") &&
                 window.CoExtractTechnicalTarget.Text.Contains("broken.xp3"),
@@ -174,7 +175,7 @@ internal static partial class TopicCDesktopTests
                 Pump(window.ShowCoExtractionAsync(preferProject: true));
                 CheckBrief(window, unsupported: protectedGame);
                 if (protectedGame) CheckUnsupported(window, "missing-bootstrap", "name-index");
-                else Check(!window.CoRouteHint.Text.Contains("暂未匹配"), "The previous protection hint leaked to a plain project.");
+                else Check(!window.CoRouteHint.Text.Contains("没有内置沙箱方案"), "The previous protection hint leaked to a plain project.");
                 Check(!window.CoGoRegularExtract.IsVisible && window.CurrentProjectBrief.Contains("bluebox_diagnose") &&
                     window.CurrentProjectBrief.Contains(project),
                     "Project completion inherited the scan-only shortcut or a stale project brief.");
@@ -189,7 +190,7 @@ internal static partial class TopicCDesktopTests
         Check(window.CoTaskBegin.IsVisible && window.CoTaskBegin.IsEnabled &&
             !ReferenceEquals(window.CoTaskBegin.Style, window.FindResource("Primary")) &&
             Equals(window.CoTaskBegin.Content, "手动打开加密沙箱") && !window.CoGoRegularExtract.IsVisible &&
-            window.CoRouteHint.Text.Contains("暂未匹配到自动沙箱方案") && window.CoRouteHint.Text.Contains("问题反馈") &&
+            window.CoRouteHint.Text.Contains("没有内置沙箱方案") && window.CoRouteHint.Text.Contains("静态排查") &&
             !window.CoExtractTechnicalTarget.IsVisible && details.Contains("co-extract-candidate") &&
             details.Contains(reason) && details.Contains(stage), "Unsupported protection lost its route or technical evidence: " + reason);
     }
@@ -352,7 +353,7 @@ internal static partial class TopicCDesktopTests
     {
         window.UpdateLayout();
         var broker = window.CurrentCoTaskBroker!;
-        string expectedPromptLabel = pending ? "复制启动指令（待授权）" : "复制发给 AI（含启动引导）";
+        string expectedPromptLabel = pending ? "复制指令（待授权）" : "复制启动指令发给 AI";
         Check(!broker.IsPaired && window.CoTaskPairing.IsVisible && window.CoTaskCode.IsVisible &&
             window.CoTaskCode.IsReadOnly && window.CoTaskCode.MinWidth >= 280 &&
             window.CoTaskCode.Text.Length == 32 && window.CoTaskCode.Text == broker.PairingCode &&
@@ -372,15 +373,15 @@ internal static partial class TopicCDesktopTests
         {
             copies++;
             bool guidance = pending || simulation
-                ? !text.Contains("混合分包") && !text.Contains("自由尝试") &&
-                    (!simulation || text.Contains("仅测试连接") && text.Contains("不得提取") && !text.Contains("继续提取"))
-                : text.Contains("常规 MCP / CLI") && text.Contains("自主判断") && text.Contains("自由尝试") &&
+                ? !text.Contains("混合分包") && !text.Contains("自主推进") &&
+                    (!simulation || text.Contains("仅测试连接") && text.Contains("不要提取") && !text.Contains("继续提取"))
+                : text.Contains("常规 MCP / CLI") && text.Contains("自主推进") &&
                     text.Contains("混合分包") && text.Contains("封包") && text.Contains("预算") &&
                     text.Contains("个别异常包不要中断整作") && text.Contains("如实汇总");
             correct = guidance && text.Contains("蓝匣") && text.Contains("BlueBox") && text.Contains("加密沙箱共解") &&
                 text.Split(broker.PairingCode, StringSplitOptions.None).Length == 2 && text.Contains(ExpectedGuide) &&
                 text.Contains("bluebox_co_request(pairingCode=") && text.Contains("勿") && text.Contains("复述") &&
-                text.Contains("授权并开始共解") == pending && text.Contains("完成授权") == !pending;
+                text.Contains("授权并开始共解") == pending && (text.Contains("完成加密沙箱授权") || text.Contains("已完成授权")) == !pending;
         };
         Click(window.CoTaskCopyPrompt);
         Check(correct && copies == 1 && window.CoTaskCopyStatus.Text == "已复制发给 AI 的启动指令",

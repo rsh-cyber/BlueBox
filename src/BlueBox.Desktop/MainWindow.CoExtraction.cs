@@ -12,7 +12,7 @@ namespace BlueBox.Desktop;
 public partial class MainWindow
 {
     private enum CoTargetKind { None, Scan, Project }
-    private enum CoRoute { Regular, Checking, Sandbox, UnsupportedProtected, Uncertain }
+    private enum CoRoute { Regular, Checking, Sandbox, SandboxTrace, UnsupportedProtected, Uncertain }
     private CoRoute _coRoute;
     private bool _coRouteNeedsConfirmation;
     private sealed record CoTargetChoice(CoTargetKind Kind, string Label, string Path);
@@ -162,6 +162,7 @@ public partial class MainWindow
             @"[a-z]:[\\/]|\\\\|[0-9a-f]{32,}|sha-256|pkg[0-9]+|hx-(?:derive|extract|compose|audit|pipeline|bootstrap)|" +
             @"bootstrap(?:\.dll|-source)|appcontainer|job object|hxv4|mock-(?:inspect|verify)|\becho\b|co-tasks|bluebox_co_|" +
             @"compose-pimg|audit-scripts-voices|run-pipeline|simulation-only|" +
+            @"sandbox-io-trace|sandbox-cpu-emu|trace-only|trace-target|emu-target|appcontainer-zero-cap|ntdll|\bRVA\b|宿主收尾|\p{Cf}|" +
             @"bluebox-cli\.exe|skill\.md|multilingual-e5-small-int8", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             return fallback;
         return name;
@@ -352,8 +353,21 @@ public partial class MainWindow
         return true;
     }
 
+    private static bool CanOfferSandboxTrace(KirikiriEditionReport report, string? traceToolsDir)
+    {
+        if (!report.Programs.Any(p => p.Role is "main-executable" or "crack-or-loader" &&
+            p.RelativePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        string dir = string.IsNullOrWhiteSpace(traceToolsDir)
+            ? Path.Combine(AppContext.BaseDirectory, "tools", "co-trace")
+            : traceToolsDir;
+        return File.Exists(Path.Combine(dir, "source.json")) &&
+            File.Exists(Path.Combine(dir, "BlueBox.CoTrace.x86.exe")) &&
+            File.Exists(Path.Combine(dir, "BlueBox.CoTrace.x64.exe"));
+    }
+
     private static CoRoute InspectCoRoute(string root, IReadOnlyList<PackageCoverage> coverage, CancellationToken token,
-        out KirikiriEditionReport? edition, out string details, out bool needsConfirmation)
+        out KirikiriEditionReport? edition, out string details, out bool needsConfirmation, string? traceToolsDir = null)
     {
         edition = null;
         details = "";
@@ -384,6 +398,11 @@ public partial class MainWindow
             if (report.ApprovableCount == 0)
             {
                 details += "\n沙箱静态核查　" + diagnostic;
+                if (!incomplete && CanOfferSandboxTrace(report, traceToolsDir))
+                {
+                    details += "\n只读沙箱探测　trace-probe-available";
+                    return CoRoute.SandboxTrace;
+                }
                 return incomplete ? CoRoute.Uncertain : CoRoute.UnsupportedProtected;
             }
             details += "\n沙箱静态核查　bootstrap-layout-verified";
@@ -419,26 +438,49 @@ public partial class MainWindow
         if (CanStartAction && CanOfferDirectExtraction && ExtractButton.IsEnabled) Navigate(WorkspacePage.Extraction);
     }
 
+    private static bool IsLocalDrivePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
+            path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+            return false;
+        try
+        {
+            string full = Path.GetFullPath(path);
+            return full.Length >= 3 && char.IsAsciiLetter(full[0]) && full[1] == ':' &&
+                full[2] is '\\' or '/' && !full.StartsWith(@"\\", StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private bool HasTraceableScanRoot => _activeCoTargetKind == CoTargetKind.Scan && _lastScan != null &&
+        !_localEngineScanStale && _lastScan.FolderKind != "installer" &&
+        ActiveScanRoot() is { } root && IsLocalDrivePath(root) && Directory.Exists(root);
+
     private void UpdateCoLaunchOptions()
     {
         bool checking = _coRoute == CoRoute.Checking;
         bool sandbox = _coRoute == CoRoute.Sandbox;
+        bool sandboxTrace = _coRoute == CoRoute.SandboxTrace;
+        bool sandboxFirst = sandbox || sandboxTrace;
         bool unsupported = _coRoute is CoRoute.UnsupportedProtected or CoRoute.Uncertain;
         bool direct = CanOfferDirectExtraction;
-        bool hasTarget = _activeCoTargetKind == CoTargetKind.Project ||
-            _activeCoTargetKind == CoTargetKind.Scan && _candidate != null && !_localEngineScanStale;
+        bool hasTarget = _activeCoTargetKind == CoTargetKind.Project || HasTraceableScanRoot;
         CoRouteHint.Text = _coRoute switch
         {
             CoRoute.Checking => "正在检查封包类型和可用的读取方式…",
-            CoRoute.Sandbox => "检测到特殊加密封包，推荐直接进入加密沙箱授权。你可以勾选处理范围，让 AI 自由尝试，也可选择常规 AI 共解。" +
-                (_coRouteNeedsConfirmation ? "目录内另有异常文件或多项启动程序，进入授权页后可逐项确认。" : ""),
-            CoRoute.UnsupportedProtected => "检测到受保护封包，但未找到可用的内置解密组件，暂未匹配到自动沙箱方案。建议先用常规 AI 共解自主排查，也可提交问题反馈。",
-            CoRoute.Uncertain => "封包情况尚未完全核实，未确认有可用的内置沙箱解密组件。建议先用常规 AI 共解自主排查，也可手动打开加密沙箱查看详情。",
+            CoRoute.Sandbox => "检测到受保护加密封包，本机已有对应沙箱方案。直接点「启动加密沙箱共解」，按步骤授权后把指令发给 AI 即可。" +
+                (_coRouteNeedsConfirmation ? " 目录内有额外文件或多个主程序，进入授权页后可按需核对。" : ""),
+            CoRoute.SandboxTrace => "检测到受保护加密封包（暂无内置解密方案）。推荐优先启动只读沙箱探测，先在隔离环境收集读取和函数线索，再交给 AI 推进分析与解包。",
+            CoRoute.UnsupportedProtected => "检测到受保护封包，当前没有内置沙箱方案。建议先点「复制给 AI（常规共解）」做静态排查。",
+            CoRoute.Uncertain => "封包状态尚未完全确认。建议先用常规 AI 共解排查，也可手动打开加密沙箱查看。",
             CoRoute.Regular when _activeCoTargetKind == CoTargetKind.Scan &&
                 _candidate?.PackageCoverage.Any(p => p is { DeferredContentSamples: > 0, Attempted: false }) == true =>
-                "文件较大，提取时核验。推荐使用常规 AI 共解，请在提取后查看逐项结果。",
+                "封包较大，推荐直接用常规 AI 共解并在提取后核对结果。",
             _ when hasTarget && CurrentProjectBrief.Length > 0 =>
-                "推荐使用常规 AI 共解（速度快、免配对）；如实际遇到常规读不开的加密封包，也可手动切换加密沙箱共解。",
+                "推荐使用常规 AI 共解（速度快、免配对）；如遇到常规打不开的加密封包，再切到加密沙箱共解。",
             _ => ""
         };
         CoRouteHint.Visibility = CoRouteHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -449,7 +491,7 @@ public partial class MainWindow
 
         var primary = (Style)FindResource("Primary");
         CoExtractCopyBrief.Content = "复制给 AI（常规共解）";
-        if (sandbox) CoExtractCopyBrief.ClearValue(StyleProperty);
+        if (sandboxFirst) CoExtractCopyBrief.ClearValue(StyleProperty);
         else CoExtractCopyBrief.Style = primary;
         CoExtractCopyBrief.Visibility = checking ? Visibility.Collapsed : Visibility.Visible;
         CoExtractCopyBrief.IsEnabled = !checking && CanStartAction && CurrentProjectBrief.Length > 0;
@@ -457,15 +499,15 @@ public partial class MainWindow
         // A running card belongs to its frozen binding. Browsing another source cannot repurpose it.
         bool canPrepare = !_renderMode && !checking && _coTaskPreparation == null && !_coTaskTimer.IsEnabled;
         bool showSandbox = canPrepare && hasTarget;
-        CoTaskBegin.Content = sandbox ? "启动加密沙箱共解" : unsupported ? "手动打开加密沙箱" : "加密沙箱共解";
-        if (sandbox) CoTaskBegin.Style = primary;
+        CoTaskBegin.Content = sandbox ? "启动加密沙箱共解" : sandboxTrace ? "启动只读沙箱探测" : unsupported ? "手动打开加密沙箱" : "加密沙箱共解";
+        if (sandboxFirst) CoTaskBegin.Style = primary;
         else CoTaskBegin.ClearValue(StyleProperty);
         CoTaskBegin.Visibility = showSandbox ? Visibility.Visible : Visibility.Collapsed;
         CoTaskBegin.IsEnabled = showSandbox && !_clearingCoStage && CanStartAction;
 
         if (CoLaunchActions.Children.Count >= 2)
         {
-            var first = sandbox ? (UIElement)CoTaskBegin : CoExtractCopyBrief;
+            var first = sandboxFirst ? (UIElement)CoTaskBegin : CoExtractCopyBrief;
             if (!ReferenceEquals(CoLaunchActions.Children[0], first))
             {
                 CoLaunchActions.Children.Remove(first);
@@ -499,10 +541,11 @@ public partial class MainWindow
         string observation = "";
         try
         {
+            string? traceDir = CoTraceToolsDir;
             (route, brief, needsConfirmation, observation) = await Task.Run(() =>
             {
                 var result = InspectCoRoute(candidate.Root, candidate.PackageCoverage, token, out var edition, out var details,
-                    out bool confirm);
+                    out bool confirm, traceDir);
                 var evidence = WithCoScanEvidence(original, edition);
                 return (result, evidence with { Summary = evidence.Summary + details }, confirm, CoIssueObservation(edition, result));
             }, token);
@@ -550,6 +593,7 @@ public partial class MainWindow
         try
         {
             var project = _coRoute == CoRoute.Checking ? _activeCoProjectDocument : null;
+            string? traceDir = CoTraceToolsDir;
             var (brief, route, needsConfirmation, observation) = await Task.Run(() =>
             {
                 var result = new AgentCommands(_stateRoot).Diagnose(targetRoot, sampleLimit: 0, token: token);
@@ -560,7 +604,7 @@ public partial class MainWindow
                 KirikiriEditionReport? edition = null;
                 var route = project?.SourceRoot != null && result.ExitCode is 0 or 2 &&
                     !report.Summary.StartsWith("请打开「提取资源」", StringComparison.Ordinal)
-                    ? InspectCoRoute(project.SourceRoot, project.PackageCoverage, token, out edition, out diagnostics, out confirm) : CoRoute.Regular;
+                    ? InspectCoRoute(project.SourceRoot, project.PackageCoverage, token, out edition, out diagnostics, out confirm, traceDir) : CoRoute.Regular;
                 return (report with { Summary = report.Summary + diagnostics }, route, confirm, CoIssueObservation(edition, route));
             }, token);
             if (token.IsCancellationRequested || _activeCoTargetKind != CoTargetKind.Project ||
@@ -771,11 +815,18 @@ public partial class MainWindow
         if (!CoExtractCopyBrief.IsEnabled || CurrentProjectBrief.Length == 0) return;
         try
         {
-            WriteCoTaskClipboard("请使用蓝匣（BlueBox）协助我进行常规 AI 共解（无需配对码与隔离沙箱）。\n" +
-                $"如尚未了解蓝匣用法，请先阅读：{SkillFile}\n" +
-                "请在约定范围内自主判断，自由组合蓝匣常规 MCP / CLI 工具。遇到个别异常包不要中断整作，请继续核查其余封包并如实汇总。\n" +
-                "桌面端静态预判仅供参考。若发现常规无法读取的受保护封包，请提醒我在桌面端切换「加密沙箱共解」。仅在我另行授权后，才可在授权范围内结合沙箱处理。\n" +
-                "以下是当前目标与现状，请直接核查并推进。\n\n" + CurrentProjectBrief);
+            string protectedNote = _coRoute switch
+            {
+                CoRoute.Sandbox => "桌面端检测到受保护加密封包且有可用沙箱方案；若常规只读解不开，请提醒我在桌面端切换「加密沙箱共解」完成授权。\n",
+                CoRoute.SandboxTrace => "桌面端检测到受保护加密封包（暂无内置解密方案，但已就绪只读沙箱探测）；若静态分析缺少线索，请提醒我在桌面端启动「只读沙箱探测」授权分析。\n",
+                CoRoute.UnsupportedProtected => "桌面端检测到受保护加密封包；请先做只读静态排查，如仍缺线索可提醒我结合沙箱探测进一步核查。\n",
+                _ => "若实际遇到常规无法读取的加密封包，请提醒我在桌面端切换「加密沙箱共解」授权处理。\n"
+            };
+            WriteCoTaskClipboard("请使用蓝匣（BlueBox）协助我分析并解包这个游戏（常规 AI 共解，无需配对码）。\n" +
+                $"如尚未了解蓝匣工具，请先阅读：{SkillFile}\n" +
+                "请自主组合蓝匣常规 MCP / CLI 工具推进解包与验真建库；遇到个别异常封包不要中断整作，继续处理其余封包并如实汇总。\n" +
+                protectedNote +
+                "以下是当前目标信息，请直接开始：\n\n" + CurrentProjectBrief);
             StatusText.Text = "已复制常规共解指令，直接发给 AI 即可开始。";
         }
         catch (Exception error) when (CoClipboardUnavailable(error))

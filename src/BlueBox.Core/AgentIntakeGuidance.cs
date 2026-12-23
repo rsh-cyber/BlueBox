@@ -27,12 +27,16 @@ internal static partial class AgentToolGuidance
         "diagnose <项目> --quick 仅作快览。正式复核用 diagnose <项目> --summary，可加 --timings 观察分段耗时。" +
         "speakerCandidates 仅为相邻姓名线索，用 --detail-skip 翻页。未经独立核对不得绑定人物或语音。";
 
-    internal static string? ExecutionGuide(string id) => id switch
+    internal static string? ExecutionGuide(string id)
     {
-        "ingest" or "verify-manifest" => Capabilities + DialogueKinds + Preflight + StrictIngest + Review,
-        "probe-script" or "verify-script-map" => DialogueKinds + "试读与映射只覆盖所查原件及区段。" + Preflight,
-        "patch" => Capabilities + DialogueKinds + Patch + "核对 UTF-8 清单未超过 16 MiB。local-engine preflight 只检查本机引擎提案。" + Review,
-        "diagnose" => Capabilities + Diagnostics + Review,
-        _ => null
-    };
+        string? guide = id switch
+    {
+            "ingest" or "verify-manifest" => Capabilities + DialogueKinds + Preflight + StrictIngest + Review,
+            "probe-script" or "verify-script-map" => DialogueKinds + "试读与映射只覆盖所查原件及区段。" + Preflight,
+            "patch" => Capabilities + DialogueKinds + Patch + "核对 UTF-8 清单未超过 16 MiB。local-engine preflight 只检查本机引擎提案。" + Review,
+            "diagnose" => Capabilities + Diagnostics + Review,
+            _ => null
+        };
+        return guide == null ? null : guide + $"详规见 {AgentGuideCatalog.IssueAndIntakeUri}。";
+    }
 }

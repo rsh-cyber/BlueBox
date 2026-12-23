@@ -209,8 +209,21 @@ public static partial class TelemetrySanitizer
         var route = OptionalObject<LocalEngineReaderRoute>(payload, "readerRoute");
         var spec = OptionalObject<DeclarativeArchiveSpec>(payload, "declarativeSpec");
         if (route?.PayloadXorHex is { } routeXor) CheckHex(routeXor, 64, technical: false, allowUppercase: true, field: "readerRoute.payloadXorHex");
-        if (spec?.DirectoryXorHex is { } dirXor) CheckHex(dirXor, 64, technical: false, allowUppercase: true, field: "declarativeSpec.directoryXorHex");
-        if (spec?.PayloadXorHex is { } payloadXor) CheckHex(payloadXor, 64, technical: false, allowUppercase: true, field: "declarativeSpec.payloadXorHex");
+        if (spec != null)
+        {
+            if (DeclarativeTransformPipeline.HasSbox(spec, out string? sboxField))
+                throw RecipeFieldError(sboxField!, "private-value");
+            if (spec.SpecVersion == 1)
+            {
+                if (spec.DirectoryXorHex is { } dirXor) CheckHex(dirXor, 64, technical: false, allowUppercase: true, field: "declarativeSpec.directoryXorHex");
+                if (spec.PayloadXorHex is { } payloadXor) CheckHex(payloadXor, 64, technical: false, allowUppercase: true, field: "declarativeSpec.payloadXorHex");
+            }
+            else if (spec.SpecVersion == 2)
+            {
+                CheckV2Keys(spec.DirectoryTransforms, "declarativeSpec.directoryTransforms");
+                CheckV2Keys(spec.PayloadTransforms, "declarativeSpec.payloadTransforms");
+            }
+        }
         var mechanical = new LocalEngineProposal
         {
             ExecutionKind = execution, ReaderRoute = route, DeclarativeSpec = spec,
@@ -219,7 +232,29 @@ public static partial class TelemetrySanitizer
         };
         string mechanicalField = "executionKind";
         try { LocalEngineArchiveReader.Validate(mechanical, field => mechanicalField = field); }
-        catch (InvalidDataException) { throw RecipeFieldError(mechanicalField, "schema"); }
+        catch (InvalidDataException) { throw RecipeFieldError(NormalizeMechanicalField(mechanicalField), "schema"); }
+
+        static void CheckV2Keys(DeclarativeTransformStep[]? steps, string coarseField)
+        {
+            if (steps == null) return;
+            foreach (var step in steps)
+            {
+                if (step?.KeyHex is { } keyHex)
+                    CheckHex(keyHex, 64, technical: false, allowUppercase: true, field: coarseField);
+            }
+        }
+
+        static string NormalizeMechanicalField(string field)
+        {
+            if (field.StartsWith("declarativeSpec.directoryTransforms", StringComparison.Ordinal)) return "declarativeSpec.directoryTransforms";
+            if (field.StartsWith("declarativeSpec.payloadTransforms", StringComparison.Ordinal)) return "declarativeSpec.payloadTransforms";
+            if (field.StartsWith("declarativeSpec.compressionParameters", StringComparison.Ordinal)) return "declarativeSpec.compressionParameters";
+            if (field is "declarativeSpec.specVersion" or "declarativeSpec.directoryResetPerEntry"
+                or "declarativeSpec.directoryXorHex" or "declarativeSpec.payloadXorHex"
+                or "readerRoute.payloadXorHex" or "readerRoute" or "declarativeSpec"
+                or "magicHex" or "magicAnchor" or "magicOffset" or "executionKind") return field;
+            return field.StartsWith("declarativeSpec.", StringComparison.Ordinal) ? "declarativeSpec" : "executionKind";
+        }
 
         JsonElement verification = payload.GetProperty("verification");
         RequireFields(verification, ["validAssets", "validDialogue", "outputCount", "validRate", "independentlyReproduced"]);

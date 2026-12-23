@@ -76,11 +76,19 @@ internal static class RoundControl
         if (BlindRoundPaths.Current is not { } round) return;
         var name = command.Name;
         bool bound = round.RoundId != null;
-        if (!bound && name is not ("scan" or "probe" or "inspect" or "kirikiri inspect" or "workspace" or "capabilities" or "db query" or
+        if (!bound && name is not ("scan" or "probe" or "pe" or "inspect" or "kirikiri inspect" or "workspace" or "capabilities" or "db query" or
             "rules export" or "tool-library list" or "tool-library get" or "tool-library search"
-            or "local-engine preflight" or "local-engine dry-run"))
+            or "local-engine preflight" or "local-engine dry-run" or "local-engine verify-oracle"))
             throw new ArgumentException(BlindRoundPaths.NeedRound);
         if (bound) round.VerifyBinding();
+        if (name == "pe")
+        {
+            string? sourceRoot = command.Get("--source-root");
+            if (sourceRoot != null) round.CheckInput(sourceRoot);
+            string file = PeStaticAnalyzer.ResolveInputPath(command.Input!, sourceRoot);
+            round.CheckInput(file);
+            return;
+        }
         if (command.Get("--settings-path") is { } settings &&
             (!bound || !Path.GetFullPath(settings).Equals(round.Settings, StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("仅允许本轮设置文件。" + BlindRoundPaths.NeedRound);
@@ -98,11 +106,11 @@ internal static class RoundControl
         if (name == "ingest") round.CheckOutput(command.Input!, round.Staging);
         if (name == "telemetry export") round.CheckOutput(command.Input!, round.Evidence);
         if (command.Get("--project") is { } project) round.CheckOutput(project, round.Projects, round.Work);
-        if (name is "inspect" or "kirikiri inspect" or "scan" or "probe" or "extract" or "decode" or "local-engine dry-run" or "local-engine propose"
+        if (name is "inspect" or "kirikiri inspect" or "scan" or "probe" or "extract" or "decode" or "local-engine dry-run" or "local-engine verify-oracle" or "local-engine propose"
             or "issue-proposal prepare" or "issue-proposal submit" or "issue-proposal revise")
             round.CheckInput(command.Input);
         foreach (var key in new[] { "--reader-plan", "--rules", "--exclude-source-list", "--source-root",
-                "--reference", "--manifest", "--proposal", "--patch" })
+                "--reference", "--manifest", "--proposal", "--request", "--patch" })
             round.CheckInput(command.Get(key));
     }
 
